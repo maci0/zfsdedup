@@ -1,0 +1,7 @@
+/target/
+/tests/vm/.work/
+*.qcow2
+*.img
+*.iso
+*.tmp
+.DS_Store

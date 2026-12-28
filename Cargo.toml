@@ -1,0 +1,16 @@
+[package]
+name = "zfsdedup"
+version = "0.1.0"
+edition = "2021"
+description = "Safe, verified offline deduplication tool for OpenZFS using Block Cloning (BRT)"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "zfsdedup"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = false

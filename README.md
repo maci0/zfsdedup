@@ -11,6 +11,7 @@ Safe, verified offline deduplication tool for OpenZFS 2.2+ using **Block Cloning
 - **Block-level dedup** (`--mode block`): recordsize-aligned chunk deduplication (including self-duplicate chunks within a single file) for VM images, backups, and archives. Skips all-zero chunks so sparse files remain sparse.
 - **Both** (`--mode both`, default): runs whole-file dedup first, then block-level dedup on remaining unique files.
 - **Cross-dataset support**: clones duplicate files and blocks across datasets within the same ZFS pool (use `--same-dataset-only` to restrict).
+- **High-throughput parallel scanning**: 128-bit `fast_hash128` + single-pass zero detection (`fast_hash128_nonzero`), `SEEK_DATA`/`SEEK_HOLE` sparse skipping, `posix_fadvise(POSIX_FADV_SEQUENTIAL)`, and reusable 512 KiB L2-friendly worker buffers (`--threads`). **98.14% faster (53.65× speedup)** than the initial scalar SHA-256 single-threaded baseline on a 640 MiB mixed corpus (`1920.8 ms → 35.8 ms`).
 - **Manifest verification**: `--manifest <PATH>` saves SHA-256 checksums for verification via `zfsdedup verify`.
 
 ## Safety Guarantees

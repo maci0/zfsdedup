@@ -16,15 +16,17 @@
    - Captures `FileStat { dev, ino, size, nlink, mode, uid, gid, atime_ns, mtime_ns, ctime_ns, blocks }`.
 
 3. **Duplicate detection (`src/dedup.rs`, `src/hash.rs`)**
-   - **Whole-file phase:** size grouping -> 3×4 KiB sample SHA-256 -> full-file SHA-256 (FIPS 180-4, zero deps) -> lexicographically first file becomes canonical.
-   - **Block-level phase:** walks remaining files in aligned `chunk_size` steps, skips all-zero chunks (`is_all_zero`) so sparse holes stay sparse, indexes `(chunk_size, sha256) -> (file_idx, offset)`, and detects both cross-file and self-duplicate chunks.
+   - **Fast candidate hashing:** uses a zero-dependency 128-bit folded mul-mix hash (`fast_hash128`) with a single-pass all-zero detector (`fast_hash128_nonzero`) for dedup indexing, keeping FIPS 180-4 SHA-256 exclusively for `--manifest` / `verify`.
+   - **Parallel worker pool:** bounded `std::thread::scope` pool (`--threads`, default `available_parallelism().min(32)`) where each worker reuses a single L2-friendly 512 KiB scratch buffer across files.
+   - **Whole-file phase:** size grouping -> parallel 3×4 KiB sample hash -> parallel full-file `fast_hash128` -> lexicographically first file becomes canonical.
+   - **Block-level phase:** skips sparse holes with `SEEK_DATA`/`SEEK_HOLE`, batches sequential `pread` reads with `posix_fadvise(POSIX_FADV_SEQUENTIAL)`, hashes non-zero aligned chunks in parallel, merges deterministically in sorted file order, and detects both cross-file and self-duplicate chunks.
 
 4. **Verification and atomic commit (`src/dedup.rs`, `src/sys.rs`)**
    - Re-checks `fstat` against scanned `FileStat` before opening.
    - Runs mandatory byte-for-byte comparison via `pread(2)` (`FileExt::read_exact_at`) so shared file descriptors during self-chunk dedup never clobber a shared offset.
    - Skips renaming hardlinked files (`nlink > 1`) unless `--allow-hardlink-break` is passed.
    - Creates `.zfsdedup.tmp.<pid>.<seq>` (`O_CREAT | O_EXCL`, `0600`) in the target's parent directory via an RAII `TempFileGuard` that unlinks it on any error.
-   - Clones blocks with `copy_file_range(2)` in up to 1 GiB chunks (handling short returns and `EINTR`).
+   - Clones blocks with coalesced `copy_file_range(2)` calls (up to 1 GiB per syscall, handling short returns and `EINTR`).
    - Restores metadata in strict order: `fchown` -> `fchmod(mode & 0o7777)` -> `flistxattr`/`fgetxattr`/`fsetxattr` -> `futimens`.
    - Calls `fsync(tmp)`, re-checks target `lstat` and source `fstat`, atomically calls `rename(tmp, target)`, and calls `fsync(parent_dir)`.
    - Updates `live_stats[file_idx]` in block mode so subsequent files referencing its chunks see the new inode/ctime.

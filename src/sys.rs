@@ -16,6 +16,10 @@ struct TimeSpec {
     tv_nsec: i64,
 }
 
+const SEEK_DATA: i32 = 3;
+const SEEK_HOLE: i32 = 4;
+const POSIX_FADV_SEQUENTIAL: i32 = 2;
+
 extern "C" {
     fn copy_file_range(
         fd_in: i32,
@@ -25,6 +29,8 @@ extern "C" {
         len: usize,
         flags: u32,
     ) -> isize;
+    fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
+    fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
     fn fchmod(fd: i32, mode: u32) -> i32;
     fn fchown(fd: i32, owner: u32, group: u32) -> i32;
     fn futimens(fd: i32, times: *const TimeSpec) -> i32;
@@ -288,6 +294,52 @@ fn copy_xattrs(src: &File, dst: &File) -> io::Result<()> {
     }
 
     Ok(())
+}
+
+pub fn fadvise_sequential(file: &File) {
+    unsafe {
+        let _ = posix_fadvise(file.as_raw_fd(), 0, 0, POSIX_FADV_SEQUENTIAL);
+    }
+}
+
+/// Returns allocated data extents `[start, end)` within `[range_start, range_end)` using
+/// `SEEK_DATA` / `SEEK_HOLE`. Falls back to a single full extent if unsupported.
+pub fn data_extents(file: &File, range_start: u64, range_end: u64) -> Vec<(u64, u64)> {
+    if range_start >= range_end {
+        return Vec::new();
+    }
+    let fd = file.as_raw_fd();
+    let mut extents = Vec::new();
+    let mut pos = range_start;
+
+    while pos < range_end {
+        let data_start = unsafe { lseek(fd, pos as i64, SEEK_DATA) };
+        if data_start < 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(6) /* ENXIO: no more data */ {
+                break;
+            }
+            // SEEK_DATA unsupported: fall back to entire remaining range.
+            extents.push((pos, range_end));
+            break;
+        }
+        let ds = (data_start as u64).max(pos);
+        if ds >= range_end {
+            break;
+        }
+        let data_end = unsafe { lseek(fd, ds as i64, SEEK_HOLE) };
+        if data_end < 0 {
+            extents.push((ds, range_end));
+            break;
+        }
+        let de = (data_end as u64).min(range_end);
+        if de > ds {
+            extents.push((ds, de));
+        }
+        pos = de.max(ds + 1);
+    }
+
+    extents
 }
 
 pub fn fsync_dir(dir: &Path) -> io::Result<()> {

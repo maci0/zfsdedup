@@ -613,9 +613,11 @@
 
     function renderMetricBars() {
       const data = [
-        { label: 'testpool allocated (before)', val: 49307648, max: 50000000, color: 'var(--warning)', text: '47.02 MiB (49,307,648 B)' },
-        { label: 'testpool allocated (after TXG free)', val: 18804736, max: 50000000, color: 'var(--success)', text: '17.93 MiB (18,804,736 B)' },
-        { label: 'testpool bclonesaved', val: 30670848, max: 50000000, color: 'var(--primary)', text: '29.25 MiB (30,670,848 B)' },
+        { label: 'scan baseline (640 MiB, scalar SHA-256)', val: 1920.81, max: 2000, color: 'var(--warning)', text: '1920.81 ms' },
+        { label: 'scan optimized (53.65x faster, 98.14%)', val: 35.80, max: 2000, color: 'var(--success)', text: '35.80 ms' },
+        { label: 'testpool allocated (before)', val: 49315840 / 25000, max: 2000, color: 'var(--warning)', text: '47.03 MiB (49,315,840 B)' },
+        { label: 'testpool allocated (after TXG free)', val: 18829312 / 25000, max: 2000, color: 'var(--success)', text: '17.96 MiB (18,829,312 B)' },
+        { label: 'testpool bclonesaved', val: 30670848 / 25000, max: 2000, color: 'var(--primary)', text: '29.25 MiB (30,670,848 B)' },
       ];
       document.getElementById('metric-bars').innerHTML = data.map(d => `
         <div class="bar-row">

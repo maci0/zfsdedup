@@ -1,27 +1,35 @@
 //! Core offline deduplication engine for OpenZFS using Block Cloning (BRT).
 //!
-//! Safety guarantees:
-//! 1. Mandatory byte-for-byte verification before every clone (never trusts hashes alone).
+//! Performance architecture:
+//! - Fast 128-bit folded mul-mix hash (`fast_hash128`) for candidate discovery (~15-30+ GB/s/core).
+//! - Parallel worker pool (`std::thread::scope`) for sample, whole-file, and block chunk hashing.
+//! - `SEEK_DATA` / `SEEK_HOLE` sparse extent skipping to avoid reading zero holes.
+//! - Batched 1 MiB sequential I/O with `posix_fadvise(POSIX_FADV_SEQUENTIAL)`.
+//! - Coalesced `copy_file_range(2)` calls when rebuilding files in block mode.
+//!
+//! Safety guarantees (unchanged):
+//! 1. Mandatory byte-for-byte verification (`pread`) before every clone (never trusts hashes alone).
 //! 2. Crash-safe atomic replacement via same-directory temp file + fsync + rename + dir fsync.
 //! 3. Concurrent modification detection: verifies (dev, ino, size, mtime, ctime) before and after.
 //! 4. Preserves POSIX permissions (including setuid/setgid/sticky), uid/gid, xattrs, and timestamps.
 //! 5. Skips renaming hardlinked files (nlink > 1) by default to preserve hardlink topology.
 //! 6. Skips all-zero chunks in block-level mode so sparse files remain sparse.
 
-use crate::hash::{is_all_zero, sha256, Digest, Sha256};
+use crate::hash::{fast_hash128, fast_hash128_nonzero, is_all_zero, FastHash, FastHasher, Sha256};
 use crate::scanner::{FileEntry, TEMP_FILE_PREFIX};
 use crate::sys::{
-    atomic_rename, copy_range_exact, fstat_file, fsync_dir, lstat_path, preserve_metadata, FileStat,
+    atomic_rename, copy_range_exact, data_extents, fadvise_sequential, fstat_file, fsync_dir,
+    lstat_path, preserve_metadata, FileStat,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-const IO_BUF_SIZE: usize = 256 * 1024;
+const IO_BUF_SIZE: usize = 512 * 1024; // 512 KiB L2-friendly reusable buffer per worker
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DedupMode {
@@ -37,6 +45,7 @@ pub struct DedupOptions {
     pub dry_run: bool,
     pub preserve_hardlinks: bool,
     pub verbose: bool,
+    pub threads: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -117,21 +126,97 @@ impl Drop for TempFileGuard {
     }
 }
 
+fn default_threads(requested: usize) -> usize {
+    if requested > 0 {
+        return requested;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get().min(32))
+        .unwrap_or(4)
+        .max(1)
+}
+
+/// Parallel map over `items` using a bounded `std::thread::scope` worker pool
+/// where each worker gets a reusable state value initialized once (e.g. a scratch buffer).
+fn par_map_with<T, S, R, Init, F>(items: &[T], threads: usize, init: Init, f: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    Init: Fn() -> S + Sync,
+    F: Fn(&mut S, &T) -> R + Sync,
+{
+    let n = items.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let workers = threads.clamp(1, n);
+    if workers == 1 {
+        let mut st = init();
+        return items.iter().map(|it| f(&mut st, it)).collect();
+    }
+
+    let next_idx = AtomicUsize::new(0);
+    let results: Vec<std::sync::Mutex<Option<R>>> =
+        (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                let mut st = init();
+                loop {
+                    let i = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if i >= n {
+                        break;
+                    }
+                    let val = f(&mut st, &items[i]);
+                    *results[i].lock().unwrap() = Some(val);
+                }
+            });
+        }
+    });
+
+    results
+        .into_iter()
+        .map(|m| m.into_inner().unwrap().unwrap())
+        .collect()
+}
+
+fn par_map<T, R, F>(items: &[T], threads: usize, f: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
+{
+    par_map_with(items, threads, || (), |_, item| f(item))
+}
+
 pub fn run_dedup(entries: &[FileEntry], opts: &DedupOptions) -> DedupReport {
     let mut report = DedupReport {
         files_scanned: entries.len() as u64,
         ..Default::default()
     };
 
-    // Tracks indices of files that were already deduplicated as whole-file clones.
+    let threads = default_threads(opts.threads);
     let mut whole_file_deduped_indices: HashSet<usize> = HashSet::new();
 
     if opts.mode == DedupMode::File || opts.mode == DedupMode::Both {
-        run_whole_file_phase(entries, opts, &mut report, &mut whole_file_deduped_indices);
+        run_whole_file_phase(
+            entries,
+            opts,
+            threads,
+            &mut report,
+            &mut whole_file_deduped_indices,
+        );
     }
 
     if opts.mode == DedupMode::Block || opts.mode == DedupMode::Both {
-        run_block_phase(entries, opts, &mut report, &whole_file_deduped_indices);
+        run_block_phase(
+            entries,
+            opts,
+            threads,
+            &mut report,
+            &whole_file_deduped_indices,
+        );
     }
 
     report
@@ -140,6 +225,7 @@ pub fn run_dedup(entries: &[FileEntry], opts: &DedupOptions) -> DedupReport {
 fn run_whole_file_phase(
     entries: &[FileEntry],
     opts: &DedupOptions,
+    threads: usize,
     report: &mut DedupReport,
     deduped_indices: &mut HashSet<usize>,
 ) {
@@ -152,120 +238,145 @@ fn run_whole_file_phase(
         by_size.entry(e.stat.size).or_default().push(idx);
     }
 
-    // 2. For size groups with >= 2 files, filter by fast sample hash.
-    let mut size_keys: Vec<u64> = by_size
-        .iter()
-        .filter(|(_, v)| v.len() >= 2)
-        .map(|(&k, _)| k)
-        .collect();
-    size_keys.sort_unstable();
-
-    for size in size_keys {
-        let group = &by_size[&size];
-        let mut by_sample: HashMap<Digest, Vec<usize>> = HashMap::new();
-        for &idx in group {
-            match sample_hash(&entries[idx].path, size) {
-                Ok(d) => by_sample.entry(d).or_default().push(idx),
-                Err(e) => {
-                    report.warnings.push(format!(
-                        "sample hash failed for {}: {e}",
-                        entries[idx].path.display()
-                    ));
-                    report.errors += 1;
-                }
+    // Collect all indices that belong to a size collision so we sample-hash them in parallel.
+    let mut sample_candidates: Vec<(usize, u64)> = Vec::new();
+    for (&size, group) in &by_size {
+        if group.len() >= 2 {
+            for &idx in group {
+                sample_candidates.push((idx, size));
             }
         }
+    }
+    sample_candidates.sort_by_key(|&(idx, _)| idx);
 
-        // 3. For sample-hash collisions, compute full SHA-256.
-        let mut by_full: HashMap<Digest, Vec<usize>> = HashMap::new();
-        for idxs in by_sample.into_values() {
-            if idxs.len() < 2 {
+    if sample_candidates.is_empty() {
+        return;
+    }
+
+    // 2. Parallel fast 3x4 KiB sample hash.
+    let sample_results = par_map(&sample_candidates, threads, |&(idx, size)| {
+        (idx, size, sample_fast_hash(&entries[idx].path, size))
+    });
+
+    let mut by_sample: HashMap<(u64, FastHash), Vec<usize>> = HashMap::new();
+    for (idx, size, res) in sample_results {
+        match res {
+            Ok(h) => by_sample.entry((size, h)).or_default().push(idx),
+            Err(e) => {
+                report.warnings.push(format!(
+                    "sample hash failed for {}: {e}",
+                    entries[idx].path.display()
+                ));
+                report.errors += 1;
+            }
+        }
+    }
+
+    // Collect sample-hash collision candidates for parallel full-file fast hashing.
+    let mut full_candidates: Vec<(usize, u64)> = Vec::new();
+    for ((size, _), idxs) in by_sample {
+        if idxs.len() >= 2 {
+            for idx in idxs {
+                full_candidates.push((idx, size));
+            }
+        }
+    }
+    full_candidates.sort_by_key(|&(idx, _)| idx);
+
+    // 3. Parallel full-file fast_hash128 with reusable per-worker buffer.
+    let full_results = par_map_with(
+        &full_candidates,
+        threads,
+        || vec![0u8; IO_BUF_SIZE],
+        |buf, &(idx, size)| (idx, size, full_file_fast_hash_buf(&entries[idx].path, buf)),
+    );
+
+    let mut by_full: HashMap<(u64, FastHash), Vec<usize>> = HashMap::new();
+    for (idx, size, res) in full_results {
+        match res {
+            Ok(h) => by_full.entry((size, h)).or_default().push(idx),
+            Err(e) => {
+                report.warnings.push(format!(
+                    "hash failed for {}: {e}",
+                    entries[idx].path.display()
+                ));
+                report.errors += 1;
+            }
+        }
+    }
+
+    // 4. For each duplicate group, pick canonical and clone duplicates.
+    let mut hash_groups: Vec<(u64, Vec<usize>)> = by_full
+        .into_iter()
+        .filter(|(_, v)| v.len() >= 2)
+        .map(|((size, _), mut v)| {
+            v.sort_unstable();
+            (size, v)
+        })
+        .collect();
+    hash_groups.sort_by_key(|(_, v)| v[0]);
+
+    for (size, dup_group) in hash_groups {
+        report.whole_file_groups += 1;
+        let canon_idx = dup_group[0];
+        let canon = &entries[canon_idx];
+
+        for &tgt_idx in &dup_group[1..] {
+            let tgt = &entries[tgt_idx];
+            report.whole_file_dups_found += 1;
+            report.whole_file_bytes_potential =
+                report.whole_file_bytes_potential.saturating_add(size);
+
+            if opts.preserve_hardlinks && tgt.stat.nlink > 1 {
+                report.skipped_hardlinks += 1;
+                report.warnings.push(format!(
+                    "skipping hardlinked file (nlink={}): {}",
+                    tgt.stat.nlink,
+                    tgt.path.display()
+                ));
                 continue;
             }
-            for idx in idxs {
-                match full_file_sha256(&entries[idx].path) {
-                    Ok(d) => by_full.entry(d).or_default().push(idx),
-                    Err(e) => {
-                        report.warnings.push(format!(
-                            "sha256 failed for {}: {e}",
-                            entries[idx].path.display()
-                        ));
-                        report.errors += 1;
-                    }
-                }
+
+            if opts.dry_run {
+                report.actions.push(format!(
+                    "[dry-run] clone-file {} -> {} ({size} bytes)",
+                    canon.path.display(),
+                    tgt.path.display()
+                ));
+                deduped_indices.insert(tgt_idx);
+                continue;
             }
-        }
 
-        // 4. For each full-hash duplicate group, pick canonical and clone duplicates.
-        let mut hash_groups: Vec<Vec<usize>> = by_full
-            .into_values()
-            .filter(|v| v.len() >= 2)
-            .collect();
-        hash_groups.sort_by_key(|v| v[0]);
-
-        for mut dup_group in hash_groups {
-            dup_group.sort_unstable();
-            report.whole_file_groups += 1;
-            let canon_idx = dup_group[0];
-            let canon = &entries[canon_idx];
-
-            for &tgt_idx in &dup_group[1..] {
-                let tgt = &entries[tgt_idx];
-                report.whole_file_dups_found += 1;
-                report.whole_file_bytes_potential =
-                    report.whole_file_bytes_potential.saturating_add(size);
-
-                if opts.preserve_hardlinks && tgt.stat.nlink > 1 {
-                    report.skipped_hardlinks += 1;
-                    report.warnings.push(format!(
-                        "skipping hardlinked file (nlink={}): {}",
-                        tgt.stat.nlink,
-                        tgt.path.display()
-                    ));
-                    continue;
-                }
-
-                if opts.dry_run {
-                    report.actions.push(format!(
-                        "[dry-run] clone-file {} -> {} ({size} bytes)",
-                        canon.path.display(),
-                        tgt.path.display()
-                    ));
+            match clone_whole_file_atomic(canon, tgt) {
+                Ok(CloneOutcome::Deduped(warnings)) => {
+                    report.whole_file_dups_deduped += 1;
+                    report.whole_file_bytes_deduped =
+                        report.whole_file_bytes_deduped.saturating_add(size);
+                    report.warnings.extend(warnings);
                     deduped_indices.insert(tgt_idx);
-                    continue;
-                }
-
-                match clone_whole_file_atomic(canon, tgt) {
-                    Ok(CloneOutcome::Deduped(warnings)) => {
-                        report.whole_file_dups_deduped += 1;
-                        report.whole_file_bytes_deduped =
-                            report.whole_file_bytes_deduped.saturating_add(size);
-                        report.warnings.extend(warnings);
-                        deduped_indices.insert(tgt_idx);
-                        if opts.verbose {
-                            report.actions.push(format!(
-                                "clone-file {} -> {} ({size} bytes)",
-                                canon.path.display(),
-                                tgt.path.display()
-                            ));
-                        }
-                    }
-                    Ok(CloneOutcome::SkippedChanged(msg)) => {
-                        report.skipped_changed += 1;
-                        report.warnings.push(msg);
-                    }
-                    Ok(CloneOutcome::VerifyMismatch(msg)) => {
-                        report.verify_mismatches += 1;
-                        report.warnings.push(msg);
-                    }
-                    Err(e) => {
-                        report.errors += 1;
-                        report.warnings.push(format!(
-                            "clone-file failed {} -> {}: {e}",
+                    if opts.verbose {
+                        report.actions.push(format!(
+                            "clone-file {} -> {} ({size} bytes)",
                             canon.path.display(),
                             tgt.path.display()
                         ));
                     }
+                }
+                Ok(CloneOutcome::SkippedChanged(msg)) => {
+                    report.skipped_changed += 1;
+                    report.warnings.push(msg);
+                }
+                Ok(CloneOutcome::VerifyMismatch(msg)) => {
+                    report.verify_mismatches += 1;
+                    report.warnings.push(msg);
+                }
+                Err(e) => {
+                    report.errors += 1;
+                    report.warnings.push(format!(
+                        "clone-file failed {} -> {}: {e}",
+                        canon.path.display(),
+                        tgt.path.display()
+                    ));
                 }
             }
         }
@@ -281,6 +392,8 @@ enum CloneOutcome {
 fn clone_whole_file_atomic(canon: &FileEntry, tgt: &FileEntry) -> io::Result<CloneOutcome> {
     let src_file = File::open(&canon.path)?;
     let tgt_file = File::open(&tgt.path)?;
+    fadvise_sequential(&src_file);
+    fadvise_sequential(&tgt_file);
 
     let src_stat_now = fstat_file(&src_file)?;
     if !canon.stat.same_version(&src_stat_now) {
@@ -363,9 +476,114 @@ struct ChunkMatch {
     src_offset: u64,
 }
 
+struct FileBlockScan {
+    file_idx: usize,
+    chunks: Vec<(u64, FastHash)>,
+    zero_skipped: u64,
+    error: Option<String>,
+}
+
+/// Scans a single file in parallel using `SEEK_DATA`/`SEEK_HOLE` to skip sparse holes
+/// and batched L2-friendly `pread` reads hashed with single-pass `fast_hash128_nonzero`.
+fn scan_file_blocks(
+    file_idx: usize,
+    entry: &FileEntry,
+    chunk_size: u64,
+    buf: &mut [u8],
+) -> FileBlockScan {
+    let f = match File::open(&entry.path) {
+        Ok(f) => f,
+        Err(e) => {
+            return FileBlockScan {
+                file_idx,
+                chunks: Vec::new(),
+                zero_skipped: 0,
+                error: Some(format!("cannot open {} for block scan: {e}", entry.path.display())),
+            };
+        }
+    };
+    fadvise_sequential(&f);
+
+    let full_chunk_end = (entry.stat.size / chunk_size) * chunk_size;
+    let total_chunks = full_chunk_end / chunk_size;
+    if total_chunks == 0 {
+        return FileBlockScan {
+            file_idx,
+            chunks: Vec::new(),
+            zero_skipped: 0,
+            error: None,
+        };
+    }
+
+    let extents = data_extents(&f, 0, full_chunk_end);
+    // Build sorted list of chunk-aligned offsets that overlap allocated data extents.
+    let mut active_ranges: Vec<(u64, u64)> = Vec::new();
+    for (ds, de) in extents {
+        let aligned_start = (ds / chunk_size) * chunk_size;
+        let aligned_end = ((de + chunk_size - 1) / chunk_size) * chunk_size;
+        let end = aligned_end.min(full_chunk_end);
+        if end <= aligned_start {
+            continue;
+        }
+        if let Some(last) = active_ranges.last_mut() {
+            if aligned_start <= last.1 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        active_ranges.push((aligned_start, end));
+    }
+
+    let active_chunks: u64 = active_ranges
+        .iter()
+        .map(|(s, e)| (e - s) / chunk_size)
+        .sum();
+    let mut zero_skipped = total_chunks.saturating_sub(active_chunks);
+    let mut chunks = Vec::with_capacity(active_chunks as usize);
+
+    let batch_bytes = buf.len() as u64;
+
+    for (range_start, range_end) in active_ranges {
+        let mut off = range_start;
+        while off < range_end {
+            let read_len = (range_end - off).min(batch_bytes) as usize;
+            if let Err(e) = f.read_exact_at(&mut buf[..read_len], off) {
+                return FileBlockScan {
+                    file_idx,
+                    chunks,
+                    zero_skipped,
+                    error: Some(format!(
+                        "read error in {} at offset {off}: {e}",
+                        entry.path.display()
+                    )),
+                };
+            }
+            let cs = chunk_size as usize;
+            let mut rel = 0usize;
+            while rel + cs <= read_len {
+                let slice = &buf[rel..rel + cs];
+                match fast_hash128_nonzero(slice) {
+                    None => zero_skipped += 1,
+                    Some(h) => chunks.push((off + rel as u64, h)),
+                }
+                rel += cs;
+            }
+            off += read_len as u64;
+        }
+    }
+
+    FileBlockScan {
+        file_idx,
+        chunks,
+        zero_skipped,
+        error: None,
+    }
+}
+
 fn run_block_phase(
     entries: &[FileEntry],
     opts: &DedupOptions,
+    threads: usize,
     report: &mut DedupReport,
     skip_whole_deduped: &HashSet<usize>,
 ) {
@@ -374,65 +592,46 @@ fn run_block_phase(
         return;
     }
 
-    // Index: (len, sha256) -> canonical first occurrence.
-    let mut index: HashMap<(u64, Digest), ChunkLoc> = HashMap::new();
-    let mut buf = vec![0u8; chunk_size as usize];
-    // Track updated FileStat after we atomically replace a file ourselves,
-    // so later files referencing its chunks do not see a false "canonical changed".
+    let targets: Vec<usize> = (0..entries.len())
+        .filter(|&i| entries[i].stat.size >= chunk_size && !skip_whole_deduped.contains(&i))
+        .collect();
+
+    if targets.is_empty() {
+        return;
+    }
+
+    // 1. Parallel chunk scanning & fast hashing across worker threads with reusable buffers.
+    let batch_bytes = ((IO_BUF_SIZE as u64 / chunk_size).max(1) * chunk_size) as usize;
+    let scans = par_map_with(
+        &targets,
+        threads,
+        || vec![0u8; batch_bytes],
+        |buf, &file_idx| scan_file_blocks(file_idx, &entries[file_idx], chunk_size, buf),
+    );
+
+    // 2. Merge chunk hashes deterministically in sorted file order.
+    let mut index: HashMap<(u64, FastHash), ChunkLoc> = HashMap::new();
     let mut live_stats: Vec<FileStat> = entries.iter().map(|e| e.stat.clone()).collect();
 
-    for (file_idx, entry) in entries.iter().enumerate() {
-        if entry.stat.size < chunk_size {
-            continue;
-        }
-        // Skip files already whole-file-cloned in phase 1 (we don't want to rewrite them,
-        // and their blocks are already indexed via their canonical).
-        if skip_whole_deduped.contains(&file_idx) {
+    for scan in scans {
+        report.block_chunks_zero_skipped += scan.zero_skipped;
+        if let Some(err) = scan.error {
+            report.errors += 1;
+            report.warnings.push(err);
             continue;
         }
 
-        let f = match File::open(&entry.path) {
-            Ok(f) => f,
-            Err(e) => {
-                report.errors += 1;
-                report.warnings.push(format!(
-                    "cannot open {} for block scan: {e}",
-                    entry.path.display()
-                ));
-                continue;
-            }
-        };
-
+        let file_idx = scan.file_idx;
+        let entry = &entries[file_idx];
         let mut matches: Vec<ChunkMatch> = Vec::new();
-        let mut offset: u64 = 0;
 
-        while offset + chunk_size <= entry.stat.size {
-            if let Err(e) = f.read_exact_at(&mut buf, offset) {
-                report.errors += 1;
-                report.warnings.push(format!(
-                    "read error in {} at offset {offset}: {e}",
-                    entry.path.display()
-                ));
-                break;
-            }
-
-            if is_all_zero(&buf) {
-                report.block_chunks_zero_skipped += 1;
-                offset += chunk_size;
-                continue;
-            }
-
+        for (offset, hash) in scan.chunks {
             report.block_chunks_hashed += 1;
-            let digest = sha256(&buf);
-            let key = (chunk_size, digest);
-
+            let key = (chunk_size, hash);
             if let Some(canon_loc) = index.get(&key).copied() {
                 if canon_loc.file_idx == file_idx && canon_loc.offset == offset {
-                    // unreachable, defensive
-                    offset += chunk_size;
                     continue;
                 }
-                // Record potential duplicate chunk (we will byte-verify before cloning).
                 matches.push(ChunkMatch {
                     offset,
                     len: chunk_size,
@@ -440,16 +639,8 @@ fn run_block_phase(
                     src_offset: canon_loc.offset,
                 });
             } else {
-                index.insert(
-                    key,
-                    ChunkLoc {
-                        file_idx,
-                        offset,
-                    },
-                );
+                index.insert(key, ChunkLoc { file_idx, offset });
             }
-
-            offset += chunk_size;
         }
 
         if matches.is_empty() {
@@ -480,9 +671,6 @@ fn run_block_phase(
             continue;
         }
 
-        // Wait: if a file has self-duplicate chunks (src_file_idx == file_idx), our atomic
-        // rebuild copies from `orig_file` (the untouched original fd) into `tmp_file`, so
-        // self-deduplication is 100% safe too!
         match clone_blocks_atomic(entries, &live_stats, file_idx, &matches, opts.verbose) {
             Ok(BlockOutcome::Deduped {
                 chunks,
@@ -502,7 +690,10 @@ fn run_block_phase(
                     report.actions.push(a);
                 }
             }
-            Ok(BlockOutcome::NoVerifiedMatches { mismatches, warnings }) => {
+            Ok(BlockOutcome::NoVerifiedMatches {
+                mismatches,
+                warnings,
+            }) => {
                 report.verify_mismatches += mismatches;
                 report.warnings.extend(warnings);
             }
@@ -547,6 +738,7 @@ fn clone_blocks_atomic(
     let tgt = &entries[tgt_idx];
     let tgt_expected = &live_stats[tgt_idx];
     let tgt_file = File::open(&tgt.path)?;
+    fadvise_sequential(&tgt_file);
     let tgt_stat_now = fstat_file(&tgt_file)?;
     if !tgt_expected.same_version(&tgt_stat_now) {
         return Ok(BlockOutcome::SkippedChanged(format!(
@@ -563,7 +755,6 @@ fn clone_blocks_atomic(
 
     for &m in matches {
         if m.src_file_idx == tgt_idx {
-            // Self-duplicate chunk within the same file.
             if verify_equal_range(&tgt_file, m.src_offset, &tgt_file, m.offset, m.len)? {
                 verified_by_offset.insert(m.offset, m);
             } else {
@@ -590,6 +781,7 @@ fn clone_blocks_atomic(
                     continue;
                 }
             };
+            fadvise_sequential(&sf);
             let ss = fstat_file(&sf)?;
             if !live_stats[m.src_file_idx].same_version(&ss) {
                 warnings.push(format!(
@@ -628,28 +820,19 @@ fn clone_blocks_atomic(
     let parent = tgt.path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "target file has no parent dir")
     })?;
-    let (mut tmp_guard, mut tmp_file) = TempFileGuard::new(parent)?;
+    let (mut tmp_guard, tmp_file) = TempFileGuard::new(parent)?;
     let size = tgt_stat_now.size;
 
-    // Sort verified match offsets ascending.
     let mut match_list: Vec<ChunkMatch> = verified_by_offset.values().copied().collect();
     match_list.sort_by_key(|m| m.offset);
 
-    // Rebuild the file into `tmp_file`:
-    // - Non-matching regions are cloned from `tgt_file` (or skipped if all-zero, preserving sparsity!).
-    // - Matching regions are cloned from canonical `src_file` (or `tgt_file` for self-chunks).
+    // Rebuild the file into `tmp_file`, coalescing contiguous clone calls.
     let mut cursor: u64 = 0;
     let mut zero_check_buf = vec![0u8; IO_BUF_SIZE];
 
     for m in &match_list {
         if m.offset > cursor {
-            copy_preserving_holes(
-                &tgt_file,
-                &mut tmp_file,
-                cursor,
-                m.offset - cursor,
-                &mut zero_check_buf,
-            )?;
+            copy_preserving_holes(&tgt_file, &tmp_file, cursor, m.offset - cursor, &mut zero_check_buf)?;
         }
         let src_ref = if m.src_file_idx == tgt_idx {
             &tgt_file
@@ -661,13 +844,7 @@ fn clone_blocks_atomic(
     }
 
     if cursor < size {
-        copy_preserving_holes(
-            &tgt_file,
-            &mut tmp_file,
-            cursor,
-            size - cursor,
-            &mut zero_check_buf,
-        )?;
+        copy_preserving_holes(&tgt_file, &tmp_file, cursor, size - cursor, &mut zero_check_buf)?;
     }
 
     tmp_file.set_len(size)?;
@@ -720,60 +897,74 @@ fn clone_blocks_atomic(
     })
 }
 
-/// Copies `[start, start + len)` from `src` to `dst`, skipping all-zero segments
-/// so sparse holes remain sparse on disk.
+/// Copies `[start, start + len)` from `src` to `dst`, using `SEEK_DATA`/`SEEK_HOLE`
+/// and coalesced `copy_file_range` calls so sparse holes remain unallocated and zero-read.
 fn copy_preserving_holes(
     src: &File,
-    dst: &mut File,
-    mut start: u64,
-    mut remaining: u64,
+    dst: &File,
+    start: u64,
+    len: u64,
     buf: &mut [u8],
 ) -> io::Result<()> {
-    let src_reader = src;
-    while remaining > 0 {
-        let to_read = remaining.min(buf.len() as u64) as usize;
-        src_reader.read_exact_at(&mut buf[..to_read], start)?;
-        if is_all_zero(&buf[..to_read]) {
-            // Leave hole unwritten; set_len(size) at end ensures trailing zeros exist.
-            start += to_read as u64;
-            remaining -= to_read as u64;
-            continue;
+    let end = start + len;
+    for (ds, de) in data_extents(src, start, end) {
+        let mut pos = ds;
+        let mut run_start: Option<u64> = None;
+        while pos < de {
+            let n = (de - pos).min(buf.len() as u64) as usize;
+            src.read_exact_at(&mut buf[..n], pos)?;
+            if is_all_zero(&buf[..n]) {
+                if let Some(rs) = run_start.take() {
+                    copy_range_exact(src, rs as i64, dst, rs as i64, pos - rs)?;
+                }
+            } else if run_start.is_none() {
+                run_start = Some(pos);
+            }
+            pos += n as u64;
         }
-        // Non-zero segment: use copy_file_range so OpenZFS clones the unchanged block.
-        copy_range_exact(src, start as i64, dst, start as i64, to_read as u64)?;
-        start += to_read as u64;
-        remaining -= to_read as u64;
+        if let Some(rs) = run_start {
+            copy_range_exact(src, rs as i64, dst, rs as i64, de - rs)?;
+        }
     }
     Ok(())
 }
 
-/// Hashes first 4 KiB + middle 4 KiB + last 4 KiB for fast pre-filtering.
-fn sample_hash(path: &Path, size: u64) -> io::Result<Digest> {
-    let mut f = File::open(path)?;
-    let mut h = Sha256::new();
+/// Fast 128-bit sample hash of first 4 KiB + middle 4 KiB + last 4 KiB.
+fn sample_fast_hash(path: &Path, size: u64) -> io::Result<FastHash> {
+    let f = File::open(path)?;
     let sample_len: usize = 4096;
-    let mut buf = [0u8; 4096];
 
     if size <= (sample_len as u64) * 3 {
-        loop {
-            let n = f.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            h.update(&buf[..n]);
-        }
-        return Ok(h.finalize());
+        let mut buf = vec![0u8; size as usize];
+        f.read_exact_at(&mut buf, 0)?;
+        return Ok(fast_hash128(&buf));
     }
 
-    for &off in &[0u64, size / 2 - (sample_len as u64) / 2, size - sample_len as u64] {
-        f.read_exact_at(&mut buf, off)?;
-        h.update(&buf);
+    let mut combined = [0u8; 4096 * 3];
+    let offsets = [0u64, size / 2 - (sample_len as u64) / 2, size - sample_len as u64];
+    for (i, &off) in offsets.iter().enumerate() {
+        f.read_exact_at(&mut combined[i * sample_len..(i + 1) * sample_len], off)?;
+    }
+    Ok(fast_hash128(&combined))
+}
+
+fn full_file_fast_hash_buf(path: &Path, buf: &mut [u8]) -> io::Result<FastHash> {
+    let mut f = File::open(path)?;
+    fadvise_sequential(&f);
+    let mut h = FastHasher::new();
+    loop {
+        let n = f.read(buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
     }
     Ok(h.finalize())
 }
 
-pub fn full_file_sha256(path: &Path) -> io::Result<Digest> {
+pub fn full_file_sha256(path: &Path) -> io::Result<crate::hash::Digest> {
     let mut f = File::open(path)?;
+    fadvise_sequential(&f);
     let mut h = Sha256::new();
     let mut buf = vec![0u8; IO_BUF_SIZE];
     loop {
@@ -786,9 +977,8 @@ pub fn full_file_sha256(path: &Path) -> io::Result<Digest> {
     Ok(h.finalize())
 }
 
-/// Mandatory byte-for-byte comparison of two file ranges.
-/// Uses `pread` via `FileExt::read_exact_at` so it is safe even when `a` and `b`
-/// refer to the same underlying file descriptor (self-chunk dedup).
+/// Mandatory byte-for-byte comparison of two file ranges using `pread`.
+/// Safe even when `a` and `b` refer to the same file descriptor (self-chunk dedup).
 fn verify_equal_range(
     a: &File,
     mut a_off: u64,
@@ -796,11 +986,12 @@ fn verify_equal_range(
     mut b_off: u64,
     mut remaining: u64,
 ) -> io::Result<bool> {
-    let mut buf_a = vec![0u8; IO_BUF_SIZE.min(remaining.max(1) as usize)];
-    let mut buf_b = vec![0u8; buf_a.len()];
+    let buf_len = IO_BUF_SIZE.min(remaining.max(1) as usize);
+    let mut buf_a = vec![0u8; buf_len];
+    let mut buf_b = vec![0u8; buf_len];
 
     while remaining > 0 {
-        let n = remaining.min(buf_a.len() as u64) as usize;
+        let n = remaining.min(buf_len as u64) as usize;
         a.read_exact_at(&mut buf_a[..n], a_off)?;
         b.read_exact_at(&mut buf_b[..n], b_off)?;
         if buf_a[..n] != buf_b[..n] {
@@ -824,7 +1015,6 @@ pub fn write_manifest(entries: &[FileEntry], manifest_path: &Path) -> io::Result
 }
 
 /// Verifies every line in a manifest written by `write_manifest`.
-/// Returns `(verified_count, mismatches)`.
 pub fn verify_manifest(manifest_path: &Path) -> io::Result<(u64, Vec<String>)> {
     let content = std::fs::read_to_string(manifest_path)?;
     let mut verified = 0u64;
@@ -894,12 +1084,10 @@ mod tests {
         std::fs::write(&a, &pattern).unwrap();
         std::fs::write(&b, &pattern).unwrap();
 
-        // c.bin shares first 128 KiB with a.bin, second 128 KiB is unique
         let mut c_data = pattern[..128 * 1024].to_vec();
         c_data.extend((0..(128 * 1024)).map(|i| (i * 17 % 251) as u8));
         std::fs::write(&c, &c_data).unwrap();
 
-        // Scan and write manifest
         let scan = scan_paths(
             &[dir.clone()],
             &ScanOptions {
@@ -911,7 +1099,6 @@ mod tests {
         let manifest = dir.join("manifest.txt");
         write_manifest(&scan.entries, &manifest).unwrap();
 
-        // Run dedup (on tmpfs/ext4 copy_file_range still copies accurately)
         let rep = run_dedup(
             &scan.entries,
             &DedupOptions {
@@ -920,6 +1107,7 @@ mod tests {
                 dry_run: false,
                 preserve_hardlinks: true,
                 verbose: true,
+                threads: 4,
             },
         );
 

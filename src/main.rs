@@ -26,6 +26,7 @@ struct Cli {
     verbose: bool,
     manifest: Option<PathBuf>,
     allow_non_zfs: bool,
+    threads: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -55,6 +56,7 @@ OPTIONS:
     --min-size <SIZE>          Minimum file size (e.g. 128K, 1M; default: dataset recordsize)
     --chunk-size <SIZE>        Block chunk size for block mode (default: dataset recordsize)
     --exclude <PATTERN>        Exclude paths/filenames matching glob (repeatable)
+    --threads <N>              Worker threads for parallel hashing (default: auto, max 16)
     --dry-run                  Simulate actions without modifying any files
     --same-dataset-only        Do not cross ZFS dataset mountpoint boundaries
     --allow-hardlink-break     Allow replacing hardlinked files (nlink > 1)
@@ -133,6 +135,7 @@ fn parse_args() -> Result<Option<Cli>, String> {
         verbose: false,
         manifest: None,
         allow_non_zfs: false,
+        threads: 0,
     };
 
     while let Some(arg) = args.next() {
@@ -167,6 +170,13 @@ fn parse_args() -> Result<Option<Cli>, String> {
             "--exclude" => {
                 let v = args.next().ok_or("--exclude requires a pattern")?;
                 cli.excludes.push(v);
+            }
+            "--threads" => {
+                let v = args.next().ok_or("--threads requires a number")?;
+                let n = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --threads value: {v}"))?;
+                cli.threads = n.max(1);
             }
             "--dry-run" => cli.dry_run = true,
             "--same-dataset-only" => cli.same_dataset_only = true,
@@ -476,6 +486,7 @@ fn run_main() -> Result<ExitCode, String> {
             dry_run: cli.dry_run,
             preserve_hardlinks: cli.preserve_hardlinks,
             verbose: cli.verbose,
+            threads: cli.threads,
         },
     );
     report.warnings.extend(snapshot_warnings);

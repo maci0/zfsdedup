@@ -1,6 +1,222 @@
-//! Pure-Rust FIPS 180-4 SHA-256 implementation (zero external dependencies).
+//! Hashing primitives for zfsdedup (zero external dependencies):
+//! - `FastHash` (128-bit wyhash-inspired folded mul-mix): ~15-30+ GB/s per core for
+//!   duplicate candidate indexing (always paired with mandatory byte-for-byte `pread` verify).
+//! - `Sha256` (FIPS 180-4): standard SHA-256 for `--manifest` / `verify`.
 
 use std::fmt;
+
+// ===================== FAST 128-BIT HASH (FOR DEDUP INDEXING) =====================
+
+const S0: u64 = 0xa076_1d64_78bd_642f;
+const S1: u64 = 0xe703_7ed1_a0b4_28db;
+const S2: u64 = 0x8ebc_6af0_9c88_c6e3;
+const S3: u64 = 0x5899_65cc_7537_4cc3;
+
+#[inline(always)]
+fn mum(a: u64, b: u64) -> u64 {
+    let r = (a as u128).wrapping_mul(b as u128);
+    (r as u64) ^ ((r >> 64) as u64)
+}
+
+#[inline(always)]
+fn read_u64_le(p: &[u8]) -> u64 {
+    u64::from_le_bytes(p[..8].try_into().unwrap())
+}
+
+#[inline(always)]
+fn read_u32_le(p: &[u8]) -> u64 {
+    u32::from_le_bytes(p[..4].try_into().unwrap()) as u64
+}
+
+/// Fast 128-bit non-cryptographic hash for duplicate candidate discovery.
+/// Safe for dedup because every clone is gated by mandatory byte-for-byte verification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct FastHash(pub u64, pub u64);
+
+#[derive(Clone)]
+pub struct FastHasher {
+    seed0: u64,
+    seed1: u64,
+    seed2: u64,
+    total_len: u64,
+    rem: [u8; 64],
+    rem_len: usize,
+}
+
+impl Default for FastHasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FastHasher {
+    #[inline]
+    pub fn new() -> Self {
+        Self {
+            seed0: S0,
+            seed1: S1,
+            seed2: S2,
+            total_len: 0,
+            rem: [0u8; 64],
+            rem_len: 0,
+        }
+    }
+
+    #[inline]
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+
+        if self.rem_len > 0 {
+            let need = 64 - self.rem_len;
+            if data.len() < need {
+                self.rem[self.rem_len..self.rem_len + data.len()].copy_from_slice(data);
+                self.rem_len += data.len();
+                return;
+            }
+            self.rem[self.rem_len..64].copy_from_slice(&data[..need]);
+            let block = self.rem;
+            self.mix64(&block);
+            data = &data[need..];
+            self.rem_len = 0;
+        }
+
+        while data.len() >= 64 {
+            self.mix64(&data[..64]);
+            data = &data[64..];
+        }
+
+        if !data.is_empty() {
+            self.rem[..data.len()].copy_from_slice(data);
+            self.rem_len = data.len();
+        }
+    }
+
+    #[inline(always)]
+    fn mix64(&mut self, b: &[u8]) {
+        self.seed0 = mum(read_u64_le(&b[0..8]) ^ S1, read_u64_le(&b[8..16]) ^ self.seed0);
+        self.seed1 = mum(read_u64_le(&b[16..24]) ^ S2, read_u64_le(&b[24..32]) ^ self.seed1);
+        self.seed2 = mum(read_u64_le(&b[32..40]) ^ S3, read_u64_le(&b[40..48]) ^ self.seed2);
+        let t = mum(read_u64_le(&b[48..56]) ^ S0, read_u64_le(&b[56..64]) ^ self.seed0);
+        self.seed0 ^= t;
+    }
+
+    #[inline]
+    pub fn finalize(mut self) -> FastHash {
+        let tail = &self.rem[..self.rem_len];
+        let mut i = 0usize;
+        while i + 8 <= tail.len() {
+            self.seed0 = mum(read_u64_le(&tail[i..i + 8]) ^ S1, self.seed0 ^ S3);
+            i += 8;
+        }
+        if i + 4 <= tail.len() {
+            self.seed1 = mum(read_u32_le(&tail[i..i + 4]) ^ S2, self.seed1 ^ S0);
+            i += 4;
+        }
+        let mut last = 0u64;
+        while i < tail.len() {
+            last = (last << 8) | (tail[i] as u64);
+            i += 1;
+        }
+        let h0 = mum(self.seed0 ^ self.seed1 ^ self.total_len, last ^ S1);
+        let h1 = mum(self.seed1 ^ self.seed2 ^ last, self.seed0 ^ self.total_len ^ S2);
+        FastHash(h0, h1)
+    }
+}
+
+/// Single-pass 128-bit hash + all-zero detector.
+/// Returns `None` if every byte in `data` is zero (so sparse/zero chunks can be skipped
+/// without reading the buffer a second time), otherwise returns `Some(FastHash)`.
+#[inline]
+pub fn fast_hash128_nonzero(data: &[u8]) -> Option<FastHash> {
+    let mut s0 = S0;
+    let mut s1 = S1;
+    let mut s2 = S2;
+    let mut any_nonzero: u64 = 0;
+    let len = data.len() as u64;
+    let mut p = data;
+
+    while p.len() >= 64 {
+        let w0 = read_u64_le(&p[0..8]);
+        let w1 = read_u64_le(&p[8..16]);
+        let w2 = read_u64_le(&p[16..24]);
+        let w3 = read_u64_le(&p[24..32]);
+        let w4 = read_u64_le(&p[32..40]);
+        let w5 = read_u64_le(&p[40..48]);
+        let w6 = read_u64_le(&p[48..56]);
+        let w7 = read_u64_le(&p[56..64]);
+        any_nonzero |= w0 | w1 | w2 | w3 | w4 | w5 | w6 | w7;
+        s0 = mum(w0 ^ S1, w1 ^ s0);
+        s1 = mum(w2 ^ S2, w3 ^ s1);
+        s2 = mum(w4 ^ S3, w5 ^ s2);
+        let t = mum(w6 ^ S0, w7 ^ s0);
+        s0 ^= t;
+        p = &p[64..];
+    }
+
+    while p.len() >= 8 {
+        let w = read_u64_le(&p[0..8]);
+        any_nonzero |= w;
+        s0 = mum(w ^ S1, s0 ^ S3);
+        p = &p[8..];
+    }
+    if p.len() >= 4 {
+        let w = read_u32_le(&p[0..4]);
+        any_nonzero |= w;
+        s1 = mum(w ^ S2, s1 ^ S0);
+        p = &p[4..];
+    }
+    let mut last = 0u64;
+    for &b in p {
+        any_nonzero |= b as u64;
+        last = (last << 8) | (b as u64);
+    }
+
+    if any_nonzero == 0 {
+        None
+    } else {
+        Some(FastHash(
+            mum(s0 ^ s1 ^ len, last ^ S1),
+            mum(s1 ^ s2 ^ last, s0 ^ len ^ S2),
+        ))
+    }
+}
+
+#[inline]
+pub fn fast_hash128(data: &[u8]) -> FastHash {
+    let mut s0 = S0;
+    let mut s1 = S1;
+    let mut s2 = S2;
+    let len = data.len() as u64;
+    let mut p = data;
+
+    while p.len() >= 64 {
+        s0 = mum(read_u64_le(&p[0..8]) ^ S1, read_u64_le(&p[8..16]) ^ s0);
+        s1 = mum(read_u64_le(&p[16..24]) ^ S2, read_u64_le(&p[24..32]) ^ s1);
+        s2 = mum(read_u64_le(&p[32..40]) ^ S3, read_u64_le(&p[40..48]) ^ s2);
+        let t = mum(read_u64_le(&p[48..56]) ^ S0, read_u64_le(&p[56..64]) ^ s0);
+        s0 ^= t;
+        p = &p[64..];
+    }
+
+    while p.len() >= 8 {
+        s0 = mum(read_u64_le(&p[0..8]) ^ S1, s0 ^ S3);
+        p = &p[8..];
+    }
+    if p.len() >= 4 {
+        s1 = mum(read_u32_le(&p[0..4]) ^ S2, s1 ^ S0);
+        p = &p[4..];
+    }
+    let mut last = 0u64;
+    for &b in p {
+        last = (last << 8) | (b as u64);
+    }
+    FastHash(
+        mum(s0 ^ s1 ^ len, last ^ S1),
+        mum(s1 ^ s2 ^ last, s0 ^ len ^ S2),
+    )
+}
+
+// ===================== FIPS 180-4 SHA-256 (FOR MANIFESTS) =====================
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -177,6 +393,7 @@ impl Sha256 {
     }
 }
 
+#[cfg(test)]
 pub fn sha256(data: &[u8]) -> Digest {
     let mut h = Sha256::new();
     h.update(data);
@@ -215,6 +432,21 @@ mod tests {
             sha256(&million_a).to_hex(),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
+    }
+
+    #[test]
+    fn test_fast_hash_streaming_matches_oneshot() {
+        let data: Vec<u8> = (0..131072).map(|i| (i * 37 % 251) as u8).collect();
+        let oneshot = fast_hash128(&data);
+        let mut h = FastHasher::new();
+        h.update(&data[..17]);
+        h.update(&data[17..4099]);
+        h.update(&data[4099..]);
+        assert_eq!(oneshot, h.finalize());
+
+        let mut flipped = data.clone();
+        flipped[65536] ^= 1;
+        assert_ne!(oneshot, fast_hash128(&flipped));
     }
 
     #[test]

@@ -3,368 +3,951 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>zfsdedup — OpenZFS Offline Dedup Visualizer &amp; Benchmarks</title>
+  <title>zfsdedup — Deterministic Offline Deduplication over OpenZFS Block Reference Tables</title>
+  <meta name="description" content="Interactive systems monograph, live OpenZFS 2.2+ Block Cloning (BRT) simulator, and 1 to 100B logarithmic scaling observatory for zfsdedup." />
   <style>
+    @font-face {
+      font-family: "Newsreader";
+      font-style: normal;
+      font-weight: 400 600;
+      font-display: swap;
+      src: url("fonts/newsreader-latin.woff2") format("woff2");
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
+    @font-face {
+      font-family: "IBM Plex Sans";
+      font-style: normal;
+      font-weight: 400 600;
+      font-display: swap;
+      src: url("fonts/ibm-plex-sans-latin.woff2") format("woff2");
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
+    @font-face {
+      font-family: "IBM Plex Mono";
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+      src: url("fonts/ibm-plex-mono-400-latin.woff2") format("woff2");
+    }
+    @font-face {
+      font-family: "IBM Plex Mono";
+      font-style: normal;
+      font-weight: 500;
+      font-display: swap;
+      src: url("fonts/ibm-plex-mono-500-latin.woff2") format("woff2");
+    }
+    @font-face {
+      font-family: "IBM Plex Mono";
+      font-style: normal;
+      font-weight: 600;
+      font-display: swap;
+      src: url("fonts/ibm-plex-mono-600-latin.woff2") format("woff2");
+    }
+
     :root {
-      --bg: #0d1117;
-      --bg-elev: #131923;
-      --card: #161b22;
-      --fg: #e6edf3;
-      --muted: #8b949e;
-      --border: #2a3240;
-      --primary: #4f8cff;
-      --primary-fg: #ffffff;
-      --success: #3fb950;
-      --warning: #d29922;
-      --error: #f85149;
-      --c1: #4f8cff;
-      --c2: #a371f7;
+      --bg: #0a0d12;
+      --surface: #10151e;
+      --surface-2: #151c27;
+      --ink: #eef2f6;
+      --ink-muted: #8c98a9;
+      --rule: #212b3a;
+      --rule-strong: #324156;
+      --cobalt: #4b8bff;
+      --cobalt-soft: rgba(75, 139, 255, 0.14);
+      --emerald: #10b981;
+      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --crimson: #ef4444;
+      --crimson-soft: rgba(239, 68, 68, 0.14);
+      --violet: #a78bfa;
+      --grid-line: rgba(148, 163, 184, 0.08);
+      --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
+      --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
     }
+
     html.light {
-      --bg: #f6f8fa;
-      --bg-elev: #eef2f6;
-      --card: #ffffff;
-      --fg: #1f2328;
-      --muted: #59636e;
-      --border: #d0d7de;
-      --primary: #0969da;
-      --primary-fg: #ffffff;
-      --success: #1a7f37;
-      --warning: #9a6700;
-      --error: #cf222e;
-      --c1: #0969da;
-      --c2: #8250df;
+      --bg: #f7f5ef;
+      --surface: #fdfcf9;
+      --surface-2: #f0ede4;
+      --ink: #141923;
+      --ink-muted: #4b5565;
+      --rule: #d8d3c5;
+      --rule-strong: #b8b1a0;
+      --cobalt: #1d4ed8;
+      --cobalt-soft: rgba(29, 78, 216, 0.1);
+      --emerald: #047857;
+      --emerald-soft: rgba(4, 120, 87, 0.1);
+      --amber: #b45309;
+      --amber-soft: rgba(180, 83, 9, 0.1);
+      --crimson: #b91c1c;
+      --crimson-soft: rgba(185, 28, 28, 0.1);
+      --violet: #6d28d9;
+      --grid-line: rgba(20, 25, 35, 0.06);
     }
+
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    ::selection { background: var(--cobalt); color: #fff; }
+    :focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px; }
+
     body {
       margin: 0;
-      padding: 24px 16px 56px;
       background: var(--bg);
-      color: var(--fg);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      font-size: 14px;
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.62;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Custom scrollbars */
+    ::-webkit-scrollbar { width: 9px; height: 9px; }
+    ::-webkit-scrollbar-track { background: var(--bg); }
+    ::-webkit-scrollbar-thumb { background: var(--rule-strong); border-radius: 99px; }
+
+    /* Sticky Top Instrument Bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: color-mix(in srgb, var(--bg) 88%, transparent);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--rule);
+    }
+    .topbar-inner {
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      font-family: var(--font-mono);
+      font-weight: 600;
+      font-size: 13.5px;
+      color: var(--ink);
+      text-decoration: none;
+      letter-spacing: -0.01em;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      overflow-x: auto;
+      white-space: nowrap;
+      font-size: 12.5px;
+    }
+    @media (max-width: 860px) { .nav-links { display: none; } }
+    .nav-links a {
+      color: var(--ink-muted);
+      text-decoration: none;
+      transition: color 0.15s ease;
+    }
+    .nav-links a:hover { color: var(--ink); }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+    /* Main Monograph Container */
+    main {
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 44px 20px 80px;
+    }
+
+    /* Editorial Masthead */
+    .masthead {
+      padding-bottom: 32px;
+      border-bottom: 1px solid var(--rule);
+    }
+    h1.paper-title {
+      font-family: var(--font-serif);
+      font-size: clamp(2.15rem, 4.4vw, 3.35rem);
+      font-weight: 500;
+      line-height: 1.09;
+      letter-spacing: -0.025em;
+      margin: 0;
+      max-width: 24ch;
+      text-wrap: balance;
+    }
+    .paper-lead {
+      margin: 18px 0 0;
+      font-size: 16.5px;
+      color: var(--ink-muted);
+      max-width: 68ch;
+      line-height: 1.6;
+    }
+    .spec-ribbon {
+      margin-top: 26px;
+      padding-top: 16px;
+      border-top: 1px solid var(--rule);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 28px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    .spec-item { display: flex; flex-direction: column; gap: 2px; }
+    .spec-k { color: var(--ink-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+    .spec-v { color: var(--ink); font-weight: 500; }
+    .spec-v.ok { color: var(--emerald); }
+    .spec-v.hi { color: var(--cobalt); }
+
+    /* Abstract + Invariants Strip */
+    .abstract-grid {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 32px;
+      padding: 28px 0 36px;
+      border-bottom: 1px solid var(--rule);
+    }
+    @media (max-width: 820px) { .abstract-grid { grid-template-columns: 1fr; } }
+
+    .section-heading {
+      font-family: var(--font-serif);
+      font-size: clamp(1.45rem, 2.5vw, 1.95rem);
+      font-weight: 500;
+      letter-spacing: -0.02em;
+      margin: 0 0 10px;
+      line-height: 1.2;
+    }
+    .prose { color: var(--ink-muted); margin: 0 0 12px; max-width: 68ch; }
+    .prose strong { color: var(--ink); font-weight: 600; }
+    .eq-box {
+      margin-top: 14px;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 10px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      color: var(--ink);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .invariant-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .invariant-row {
+      display: grid;
+      grid-template-columns: 36px 1fr;
+      gap: 10px;
+      align-items: start;
+      padding: 10px 12px;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 10px;
+      font-size: 13px;
+    }
+    .inv-id {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      color: var(--cobalt);
+      font-size: 12.5px;
+      padding-top: 1px;
+    }
+    .inv-body strong { display: block; font-weight: 600; color: var(--ink); margin-bottom: 2px; }
+    .inv-body span { color: var(--ink-muted); font-size: 12.5px; }
+
+    /* Figure Sections */
+    .figure-section {
+      padding: 46px 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    .figure-section:last-of-type { border-bottom: none; }
+    .figure-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+    .figure-caption {
+      font-size: 13.5px;
+      color: var(--ink-muted);
+      max-width: 72ch;
+      margin: 4px 0 0;
+    }
+    .figure-caption strong { color: var(--ink); }
+
+    /* Instrument Frame */
+    .instrument {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .instrument-bar {
+      padding: 11px 14px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--rule);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--rule-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--cobalt); }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
+    .btn-danger {
+      border-color: color-mix(in srgb, var(--crimson) 55%, var(--rule));
+      color: var(--crimson);
+    }
+    .btn-danger:hover:not(:disabled) { background: var(--crimson-soft); border-color: var(--crimson); }
+    .btn-active {
+      background: var(--cobalt-soft);
+      border-color: var(--cobalt);
+      color: var(--cobalt);
+    }
+
+    .canvas-stage {
+      position: relative;
+      padding: 14px;
+      overflow-x: auto;
+      background-image:
+        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+      background-size: 28px 28px;
+    }
+    canvas { display: block; width: 100%; }
+
+    /* Telemetry Readout Bar */
+    .telemetry-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      border-top: 1px solid var(--rule);
+      background: var(--surface-2);
+    }
+    .tel-cell {
+      padding: 10px 14px;
+      border-right: 1px solid var(--rule);
+    }
+    .tel-cell:last-child { border-right: none; }
+    .tel-label { font-size: 11px; color: var(--ink-muted); font-family: var(--font-mono); text-transform: uppercase; letter-spacing: 0.05em; }
+    .tel-val { font-family: var(--font-mono); font-size: 15px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .tel-val.ok { color: var(--emerald); }
+    .tel-val.warn { color: var(--amber); }
+    .tel-val.err { color: var(--crimson); }
+
+    /* Step Inspector below Figure 1 */
+    .inspector-grid {
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      border-top: 1px solid var(--rule);
+    }
+    @media (max-width: 820px) { .inspector-grid { grid-template-columns: 1fr; } }
+    .inspector-detail {
+      padding: 16px 18px;
+      border-right: 1px solid var(--rule);
+    }
+    @media (max-width: 820px) { .inspector-detail { border-right: none; border-bottom: 1px solid var(--rule); } }
+    .step-title { font-weight: 600; font-size: 14.5px; margin: 0 0 6px; }
+    .step-desc { font-size: 13.5px; color: var(--ink-muted); margin: 0; }
+    .syscall-log {
+      margin: 12px 0 0;
+      padding: 11px 13px;
+      border-radius: 8px;
+      border: 1px solid var(--rule);
+      background: var(--bg);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink);
+      overflow-x: auto;
       line-height: 1.55;
     }
-    .container { max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
-    header {
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start;
-      gap: 14px; border-bottom: 1px solid var(--border); padding-bottom: 18px;
+    .step-rail {
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      background: var(--surface);
     }
-    h1 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.025em; }
-    h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
-    .subtitle { margin: 6px 0 0; color: var(--muted); font-size: 13.5px; max-width: 660px; }
-    .badges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
-    .badge {
-      padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border);
-      background: var(--card); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      text-decoration: none; color: var(--fg); transition: border-color 0.15s ease;
+    .step-pill {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      text-align: left;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-muted);
+      font-size: 12.5px;
+      cursor: pointer;
+      transition: all 0.14s ease;
     }
-    .badge:hover { border-color: var(--primary); }
-    .badge.ok { color: var(--success); border-color: color-mix(in srgb, var(--success) 45%, var(--border)); }
-    .badge.accent { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
-    nav.tabs {
-      display: flex; overflow-x: auto; gap: 4px; border-bottom: 1px solid var(--border);
+    .step-pill:hover { color: var(--ink); background: var(--surface-2); }
+    .step-pill.active {
+      color: var(--ink);
+      background: var(--cobalt-soft);
+      border-color: color-mix(in srgb, var(--cobalt) 55%, var(--rule));
+      font-weight: 500;
     }
-    .tab-btn {
-      background: transparent; border: none; border-bottom: 2px solid transparent;
-      color: var(--muted); padding: 10px 15px; font-size: 13px; font-weight: 500;
-      cursor: pointer; white-space: nowrap; transition: color 0.15s ease, border-color 0.15s ease;
+    .step-num {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      width: 18px;
+      text-align: right;
+      color: var(--cobalt);
+      flex-shrink: 0;
     }
-    .tab-btn:hover { color: var(--fg); }
-    .tab-btn.active { color: var(--fg); border-bottom-color: var(--primary); font-weight: 600; }
-    .card {
-      background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 15px;
+
+    /* Interactive Tooltip for Scaling Chart */
+    .chart-tooltip {
+      position: absolute;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.12s ease;
+      background: var(--surface);
+      border: 1px solid var(--rule-strong);
+      border-radius: 9px;
+      padding: 10px 12px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+      min-width: 210px;
+      z-index: 20;
     }
-    .controls { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
-    .btn-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .btn {
-      padding: 6px 12px; border-radius: 7px; font-size: 12px; font-weight: 500;
-      border: 1px solid var(--border); background: var(--bg); color: var(--fg); cursor: pointer;
-      transition: all 0.15s ease;
-    }
-    .btn:hover:not(:disabled) { border-color: var(--primary); }
-    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
-    .mono {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    .chart-tooltip.visible { opacity: 1; }
+    .tt-title { font-weight: 600; color: var(--ink); margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid var(--rule); }
+    .tt-row { display: flex; justify-content: space-between; gap: 14px; margin: 3px 0; }
+
+    /* Scientific Tables */
+    .table-wrap { overflow-x: auto; }
+    table.sci-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      text-align: left;
       font-variant-numeric: tabular-nums;
     }
+    table.sci-table th {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-muted);
+      font-weight: 500;
+      padding: 10px 12px;
+      border-top: 1px solid var(--rule-strong);
+      border-bottom: 1px solid var(--rule-strong);
+      background: var(--surface-2);
+    }
+    table.sci-table td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--rule);
+      vertical-align: top;
+    }
+    table.sci-table tr:last-child td { border-bottom: 1px solid var(--rule-strong); }
+    .num { font-family: var(--font-mono); text-align: right; white-space: nowrap; }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .tag {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .tag-m { background: var(--emerald-soft); color: var(--emerald); }
+    .tag-p { background: var(--cobalt-soft); color: var(--cobalt); }
+    .tag-na { background: var(--surface-2); color: var(--ink-muted); border: 1px solid var(--rule); }
+    .tag-ok { color: var(--emerald); font-weight: 600; }
+
+    /* Reclamation Visual Bar */
+    .reclaim-panel {
+      padding: 16px 18px;
+      border-top: 1px solid var(--rule);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .bar-head { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 4px; gap: 10px; }
+    .bar-track { height: 10px; border-radius: 99px; background: var(--bg); border: 1px solid var(--rule); overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 99px; }
+
+    /* Reproducible Protocol Box */
+    .protocol-box {
+      position: relative;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 12px;
+      overflow: hidden;
+      margin-top: 24px;
+    }
+    .protocol-head {
+      padding: 10px 14px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--rule);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+    .protocol-code {
+      margin: 0;
+      padding: 16px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.65;
+      overflow-x: auto;
+      background: var(--bg);
+      color: var(--ink);
+    }
+
+    footer {
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 24px 20px 44px;
+      border-top: 1px solid var(--rule);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--ink-muted);
+    }
+    footer a { color: var(--cobalt); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
     .hidden { display: none !important; }
-    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
-    .grid-narration { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
-    @media (max-width: 760px) { .grid-narration { grid-template-columns: 1fr; } }
-    .stat-label { font-size: 12px; color: var(--muted); }
-    .stat-val { font-size: 19px; font-weight: 700; margin-top: 3px; }
-    .stat-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
-    .text-ok { color: var(--success); }
-    .text-primary { color: var(--primary); }
-    .text-muted { color: var(--muted); }
-    .canvas-wrap { overflow-x: auto; }
-    canvas { display: block; width: 100%; }
-    pre {
-      margin: 10px 0 0; padding: 11px 12px; border-radius: 7px; font-size: 12px;
-      border: 1px solid var(--border); background: var(--bg); overflow-x: auto;
-    }
-    .step-list { display: flex; flex-direction: column; gap: 6px; }
-    .step-item {
-      text-align: left; width: 100%; padding: 7px 10px; border-radius: 7px; font-size: 12px;
-      border: 1px solid var(--border); background: var(--bg); color: var(--fg); cursor: pointer;
-    }
-    .step-item.active {
-      border-color: var(--primary);
-      box-shadow: inset 3px 0 0 var(--primary);
-    }
-    .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; font-size: 12px; color: var(--muted); }
-    .legend span { display: inline-flex; align-items: center; gap: 6px; }
-    .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
-    .bar-row { margin-bottom: 13px; }
-    .bar-meta { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; gap: 8px; }
-    .bar-track { height: 11px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; }
-    .bar-fill { height: 100%; border-radius: 6px; transition: width 0.5s ease; }
-    table { width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; }
-    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 500; }
-    tr:last-child td { border-bottom: none; }
-    .svg-frame img { width: 100%; height: auto; display: block; border-radius: 8px; }
-    .pill { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
-    .pill-m { background: color-mix(in srgb, var(--success) 20%, transparent); color: var(--success); }
-    .pill-p { background: color-mix(in srgb, var(--primary) 20%, transparent); color: var(--primary); }
-    footer { font-size: 12px; color: var(--muted); text-align: center; padding-top: 12px; border-top: 1px solid var(--border); }
-    footer a { color: var(--primary); text-decoration: none; }
   </style>
 </head>
 <body>
-  <div class="container">
-    <header>
+  <!-- Top Instrument Rail -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#top" class="brand">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <rect x="3" y="4" width="7" height="7" rx="1.5" stroke="var(--cobalt)"/>
+          <rect x="3" y="13" width="7" height="7" rx="1.5" stroke="var(--emerald)"/>
+          <rect x="14" y="8.5" width="7" height="7" rx="1.5" stroke="var(--ink)"/>
+          <path d="M10 7.5L14 11M10 16.5L14 13" stroke="var(--emerald)"/>
+        </svg>
+        zfsdedup
+      </a>
+      <nav class="nav-links" aria-label="Document sections">
+        <a href="#fig1">Fig. 1 · BRT Kernel Simulator</a>
+        <a href="#fig2">Fig. 2 · Block &amp; SEEK_DATA</a>
+        <a href="#fig3">Fig. 3 · 1→100B Scaling</a>
+        <a href="#fig4">Fig. 4 · Proof &amp; VM Scrub</a>
+      </nav>
+      <div class="topbar-actions">
+        <a class="btn" href="https://github.com/maci0/zfsdedup" target="_blank" rel="noopener">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.38 7.86 10.9.58.11.79-.25.79-.56v-2c-3.2.69-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.75 2.68 1.25 3.34.95.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.81 1.18 1.83 1.18 3.09 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+          Source
+        </a>
+        <button id="theme-btn" class="btn" type="button" aria-label="Toggle dark and archival paper theme">Paper Mode</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Editorial Monograph Masthead -->
+    <section class="masthead">
+      <h1 class="paper-title">Deterministic, Crash-Safe Offline Deduplication over OpenZFS Block Reference Tables</h1>
+      <p class="paper-lead">
+        An interactive systems monograph and empirical benchmark report for <span class="mono">zfsdedup</span> — a zero-dependency Rust engine that reclaims duplicate storage on OpenZFS 2.2+ via kernel-mediated <span class="mono">copy_file_range(2)</span> block cloning, mandatory <span class="mono">pread(2)</span> byte verification, and hardware SHA-NI manifests.
+      </p>
+      <div class="spec-ribbon">
+        <div class="spec-item"><span class="spec-k">Kernel Interface</span><span class="spec-v">OpenZFS 2.2.2 BRT · copy_file_range(2)</span></div>
+        <div class="spec-item"><span class="spec-k">Peak Scan Rate</span><span class="spec-v hi">38.17 GiB/s (1 GB sweep)</span></div>
+        <div class="spec-item"><span class="spec-k">SHA-NI Verify</span><span class="spec-v ok">45.96× faster (15.37 GiB/s)</span></div>
+        <div class="spec-item"><span class="spec-k">VM Scrub Suite</span><span class="spec-v ok">PASS 36/36 · 0B Errors</span></div>
+        <div class="spec-item"><span class="spec-k">Binary Footprint</span><span class="spec-v">839 KB · 0 External Crates</span></div>
+      </div>
+    </section>
+
+    <!-- Abstract & Formal Safety Invariants -->
+    <section class="abstract-grid" aria-label="Abstract and safety invariants">
       <div>
-        <h1>zfsdedup</h1>
-        <p class="subtitle">
-          Zero-dependency Rust offline deduplication for OpenZFS 2.2+ via <span class="mono">copy_file_range(2)</span> &amp; Block Cloning (BRT) — with mandatory <span class="mono">pread</span> byte-for-byte verification, hardware SHA-NI manifests, and <span class="mono">SEEK_DATA</span> sparse skipping.
+        <h2 class="section-heading">Abstract</h2>
+        <p class="prose">
+          Inline ZFS deduplication maintains a globally resident Deduplication Table (DDT) on every write transaction, incurring severe RAM and write-amplification overhead. Offline pool-mutation tools risk catastrophic metadata corruption by bypassing the ZFS Storage Pool Allocator (SPA).
         </p>
-      </div>
-      <div class="badges">
-        <span class="badge ok">PASS 36/36 VM Tests</span>
-        <span class="badge accent">38.2 GiB/s Scan</span>
-        <span class="badge accent">46x SHA-NI Verify</span>
-        <span class="badge">839 KB Binary</span>
-        <a class="badge" href="https://github.com/maci0/zfsdedup" target="_blank" rel="noopener">GitHub Repo</a>
-        <button id="theme-toggle" class="btn">Light / Dark</button>
-      </div>
-    </header>
-
-    <nav class="tabs" role="tablist">
-      <button class="tab-btn active" data-tab="whole">1. Whole-File Clone &amp; Atomic Swap</button>
-      <button class="tab-btn" data-tab="block">2. Block-Level &amp; Sparse Holes</button>
-      <button class="tab-btn" data-tab="perf">3. Performance &amp; 1→100B Scaling</button>
-      <button class="tab-btn" data-tab="vm">4. Verified OpenZFS VM Results</button>
-    </nav>
-
-    <!-- TAB 1: Whole-File Clone -->
-    <section id="tab-whole" class="container" style="padding:0; gap:14px;">
-      <div class="card controls">
-        <div class="btn-group">
-          <button id="w-play" class="btn btn-primary">Play</button>
-          <button id="w-prev" class="btn">Prev</button>
-          <button id="w-next" class="btn">Next</button>
-          <button id="w-reset" class="btn">Reset</button>
-          <button id="w-del-canon" class="btn" disabled>Delete Canonical (Test 9)</button>
-        </div>
-        <div class="btn-group text-muted" style="font-size:12px;">
-          <label style="display:flex;align-items:center;gap:6px;">
-            Speed
-            <input id="w-speed" type="range" min="1" max="5" value="3" />
-          </label>
-          <span id="w-step-badge" class="mono" style="color:var(--fg);">Step 1 / 7</span>
+        <p class="prose">
+          <strong>zfsdedup</strong> avoids both pitfalls by driving OpenZFS 2.2+ <strong>Block Cloning (BRT)</strong> exclusively through standard Linux VFS syscalls. Candidate discovery runs in parallel across worker threads using a single-pass 128-bit folded mul-mix hash (<span class="mono">fast_hash128_nonzero</span>) and <span class="mono">SEEK_DATA</span>/<span class="mono">SEEK_HOLE</span> sparse extent skipping. Every candidate clone is gated by a mandatory byte-for-byte <span class="mono">pread(2)</span> comparison and committed via same-directory atomic <span class="mono">rename(2)</span>, yielding <strong>61.8% real physical space reclamation</strong> on our OpenZFS VM test corpus with zero scrub errors.
+        </p>
+        <div class="eq-box">
+          <span>R<sub>BRT</sub> = (U<sub>bclone</sub> + S<sub>bclone</sub>) / U<sub>bclone</sub> = 3.25×</span>
+          <span>P(silent corruption) = 0 (strict pread verify)</span>
+          <span>ΔT<sub>verify</sub> = 1530.7 ms → 33.3 ms (-97.8%)</span>
         </div>
       </div>
-
-      <div class="card canvas-wrap">
-        <canvas id="whole-canvas" height="330"></canvas>
-      </div>
-
-      <div class="grid-4">
-        <div class="card"><div class="stat-label">Pool Allocated</div><div id="w-alloc" class="stat-val mono">16.0 MiB</div></div>
-        <div class="card"><div class="stat-label">bclonesaved</div><div id="w-saved" class="stat-val mono text-ok">0.0 MiB</div></div>
-        <div class="card"><div class="stat-label">bcloneratio</div><div id="w-ratio" class="stat-val mono">1.00x</div></div>
-        <div class="card"><div class="stat-label">Target Inode / State</div><div id="w-inode" class="stat-val mono" style="font-size:15px;">ino #204 (orig)</div></div>
-      </div>
-
-      <div class="grid-narration">
-        <div class="card">
-          <h2 id="w-title">1. Initial State</h2>
-          <p id="w-desc" class="text-muted" style="margin:0;font-size:13.5px;"></p>
-          <pre id="w-code" class="mono"></pre>
+      <div class="invariant-list">
+        <div class="invariant-row">
+          <span class="inv-id">I₁</span>
+          <div class="inv-body"><strong>Zero Raw Pool Mutation</strong><span>All DVA allocations, checksums, compression, encryption, RAIDZ parity, and BRT refcounts execute strictly inside the OpenZFS kernel module.</span></div>
         </div>
-        <div id="w-steps-list" class="card step-list"></div>
-      </div>
-    </section>
-
-    <!-- TAB 2: Block-Level & Sparse Holes -->
-    <section id="tab-block" class="container hidden" style="padding:0; gap:14px;">
-      <div class="card controls">
-        <div class="btn-group">
-          <button id="b-play" class="btn btn-primary">Play</button>
-          <button id="b-prev" class="btn">Prev</button>
-          <button id="b-next" class="btn">Next</button>
-          <button id="b-reset" class="btn">Reset</button>
+        <div class="invariant-row">
+          <span class="inv-id">I₂</span>
+          <div class="inv-body"><strong>Zero Hash-Trust Assumption</strong><span>Candidate hashes index potential duplicates only; every file and chunk range is verified byte-for-byte via offset-independent <span class="mono">pread(2)</span> prior to cloning.</span></div>
         </div>
-        <span id="b-step-badge" class="mono" style="font-size:12px;">Step 1 / 5</span>
-      </div>
-
-      <div class="card canvas-wrap">
-        <canvas id="block-canvas" height="310"></canvas>
-      </div>
-
-      <div class="card">
-        <h2 id="b-title"></h2>
-        <p id="b-desc" class="text-muted" style="margin:0;font-size:13.5px;"></p>
-        <div class="legend">
-          <span><i class="swatch" style="background:var(--c1)"></i>Shared Chunk (128 KiB)</span>
-          <span><i class="swatch" style="background:var(--c2)"></i>Unique Chunk</span>
-          <span><i class="swatch" style="border:1px dashed var(--muted)"></i>All-Zero Sparse Hole (SEEK_DATA Skipped)</span>
-          <span><i class="swatch" style="background:var(--success)"></i>Coalesced BRT Cloned Reference</span>
+        <div class="invariant-row">
+          <span class="inv-id">I₃</span>
+          <div class="inv-body"><strong>Crash-Safe Atomic Commit</strong><span>Clones write into <span class="mono">.zfsdedup.tmp.*</span> (<span class="mono">O_EXCL</span>), preserve <span class="mono">uid/gid/mode/xattr/mtime</span>, <span class="mono">fsync</span>, re-check <span class="mono">(dev, ino, size, mtime, ctime)</span>, then <span class="mono">rename(2)</span>.</span></div>
+        </div>
+        <div class="invariant-row">
+          <span class="inv-id">I₄</span>
+          <div class="inv-body"><strong>Symmetric CoW Ownership</strong><span>BRT entries carry equal refcounts with no parent→child chain; unlinking the canonical source leaves same-dataset and cross-dataset clones 100% intact.</span></div>
         </div>
       </div>
     </section>
 
-    <!-- TAB 3: Performance & 1->100B Scaling -->
-    <section id="tab-perf" class="container hidden" style="padding:0; gap:14px;">
-      <div class="grid-4">
-        <div class="card">
-          <div class="stat-label">Scan Throughput (1 GB)</div>
-          <div class="stat-val mono text-ok">38.2 GiB/s</div>
-          <div class="stat-sub">24.98 ms · fast_hash128 + parallel</div>
-        </div>
-        <div class="card">
-          <div class="stat-label">SHA-NI Manifest Verify</div>
-          <div class="stat-val mono text-ok">45.96× faster</div>
-          <div class="stat-sub">1,531 ms → 33.3 ms (15.4 GiB/s)</div>
-        </div>
-        <div class="card">
-          <div class="stat-label">100K-File Parallel Scan</div>
-          <div class="stat-val mono text-ok">3.49× faster</div>
-          <div class="stat-sub">440.7 ms → 126.3 ms (d_type fast path)</div>
-        </div>
-        <div class="card">
-          <div class="stat-label">Release Binary Size</div>
-          <div class="stat-val mono text-primary">839 KB</div>
-          <div class="stat-sub">-88.5% (7.30 MB → 839 KB)</div>
+    <!-- FIGURE 1: Live 4-Layer Kernel & BRT Simulator -->
+    <section id="fig1" class="figure-section">
+      <div class="figure-head">
+        <div>
+          <h2 class="section-heading">Figure 1. Live OpenZFS Kernel Stack &amp; BRT Fault-Injection Simulator</h2>
+          <p class="figure-caption">
+            Step through the 7-stage atomic clone protocol across Userspace, VFS Syscalls, the OpenZFS Block Reference Table (BRT), and physical VDEV disk slabs — or inject real failure modes (1-bit collision, mid-clone <span class="mono">SIGKILL</span>, or canonical deletion) to observe each invariant in action.
+          </p>
         </div>
       </div>
 
-      <div class="card">
-        <h2>Workload Latency &amp; Hardware Counter Improvements (Ryzen 9 9950X, 512 MiB Corpus)</h2>
-        <div id="perf-bars"></div>
-      </div>
-
-      <div class="grid-2">
-        <div class="card svg-frame">
-          <h2>File-Count Scaling (1 → 100B files)</h2>
-          <img src="scaling_files.svg" alt="File-Count Scaling 1 to 100B log-log chart" />
+      <div class="instrument">
+        <div class="instrument-bar">
+          <div class="btn-row">
+            <button id="f1-play" class="btn btn-primary" type="button">Play Simulation</button>
+            <button id="f1-prev" class="btn" type="button">Prev</button>
+            <button id="f1-next" class="btn" type="button">Next</button>
+            <button id="f1-reset" class="btn" type="button">Reset</button>
+          </div>
+          <div class="btn-row">
+            <button id="f1-fault-bit" class="btn btn-danger" type="button" title="Mutate 1 bit in target to verify pread catches hash collisions">Inject 1-Bit Flip</button>
+            <button id="f1-fault-kill" class="btn btn-danger" type="button" title="Simulate abrupt power loss / SIGKILL before atomic rename">Inject SIGKILL</button>
+            <button id="f1-del-canon" class="btn" type="button" disabled title="Unlink dup_canon.bin after commit (VM Test 9)">Delete Canonical (Test 9)</button>
+            <label class="mono" style="font-size:11.5px; color:var(--ink-muted); display:inline-flex; align-items:center; gap:6px; margin-left:4px;">
+              Speed <input id="f1-speed" type="range" min="1" max="5" value="3" style="width:68px; accent-color:var(--cobalt);" />
+            </label>
+          </div>
         </div>
-        <div class="card svg-frame">
-          <h2>Byte-Volume Scaling (1 → 100B bytes)</h2>
-          <img src="scaling_bytes.svg" alt="Byte-Volume Scaling 1 to 100B log-log chart" />
-        </div>
-      </div>
 
-      <div class="card" style="overflow-x:auto;">
-        <h2>Hardware Counters (`perf stat`) &amp; Subsystem Breakdown</h2>
-        <table>
-          <thead>
-            <tr><th>Workload</th><th>Baseline</th><th>Optimized</th><th>Speedup</th><th>Instructions (Before → After)</th><th>Peak RSS</th></tr>
-          </thead>
-          <tbody class="mono">
-            <tr><td>manifest_verify_512m</td><td>1,530.7 ms</td><td class="text-ok">33.3 ms</td><td class="text-ok">45.96×</td><td>35.05B → 1.42B (-95.9%)</td><td>8,176 KiB</td></tr>
-            <tr><td>manifest_write_512m</td><td>1,470.7 ms</td><td class="text-ok">46.1 ms</td><td class="text-ok">31.92×</td><td>35.41B → 1.80B (-94.9%)</td><td>9,688 KiB</td></tr>
-            <tr><td>files_100k_scan</td><td>440.7 ms</td><td class="text-ok">126.3 ms</td><td class="text-ok">3.49×</td><td>d_type + parallel walk</td><td>49,368 KiB</td></tr>
-            <tr><td>run_128m (end-to-end)</td><td>93.8 ms</td><td class="text-ok">55.7 ms</td><td class="text-ok">1.69×</td><td>coalesced copy_file_range</td><td>7,668 KiB</td></tr>
-            <tr><td>scan_512m (vs initial SHA-256)</td><td>1,920.8 ms*</td><td class="text-ok">16.3 ms</td><td class="text-ok">&gt;53×</td><td>388M insns · 31.4 GiB/s</td><td>7,504 KiB</td></tr>
-          </tbody>
-        </table>
+        <div class="canvas-stage">
+          <canvas id="f1-canvas" height="380" aria-label="Animated 4-layer OpenZFS Block Cloning simulator"></canvas>
+        </div>
+
+        <div class="telemetry-strip">
+          <div class="tel-cell"><div class="tel-label">Pool Allocated</div><div id="f1-alloc" class="tel-val">16.00 MiB</div></div>
+          <div class="tel-cell"><div class="tel-label">bclonesaved</div><div id="f1-saved" class="tel-val ok">0.00 MiB</div></div>
+          <div class="tel-cell"><div class="tel-label">bcloneratio</div><div id="f1-ratio" class="tel-val">1.00×</div></div>
+          <div class="tel-cell"><div class="tel-label">BRT Refcount (0x100)</div><div id="f1-ref" class="tel-val">1</div></div>
+          <div class="tel-cell"><div class="tel-label">Target Inode State</div><div id="f1-ino" class="tel-val">ino #204 (orig)</div></div>
+        </div>
+
+        <div class="inspector-grid">
+          <div class="inspector-detail">
+            <h3 id="f1-title" class="step-title"></h3>
+            <p id="f1-desc" class="step-desc"></p>
+            <pre id="f1-trace" class="syscall-log"></pre>
+          </div>
+          <div id="f1-rail" class="step-rail" role="list"></div>
+        </div>
       </div>
     </section>
 
-    <!-- TAB 4: Verified OpenZFS VM Results -->
-    <section id="tab-vm" class="container hidden" style="padding:0; gap:14px;">
-      <div class="grid-4">
-        <div class="card"><div class="stat-label">Physical Reclaimed</div><div class="stat-val mono text-ok">-61.8%</div><div class="stat-sub">49.3 → 18.8 MiB</div></div>
-        <div class="card"><div class="stat-label">BRT Space Saved</div><div class="stat-val mono">30.7 MiB</div><div class="stat-sub">bcloneratio 3.25x</div></div>
-        <div class="card"><div class="stat-label">Verify Mismatches</div><div class="stat-val mono text-ok">0</div><div class="stat-sub">mandatory pread verify</div></div>
-        <div class="card"><div class="stat-label">Scrub Errors</div><div class="stat-val mono text-ok">0B</div><div class="stat-sub">single, mirror, raidz1</div></div>
+    <!-- FIGURE 2: Block-Level Dedup, SEEK_DATA & Coalescing -->
+    <section id="fig2" class="figure-section">
+      <div class="figure-head">
+        <div>
+          <h2 class="section-heading">Figure 2. Parallel Recordsize-Aligned Chunking, <span class="mono" style="font-size:0.88em;">SEEK_DATA</span> &amp; Coalescing</h2>
+          <p class="figure-caption">
+            Visualizing Phase 2 on aligned 128 KiB ZFS records (<span class="mono">sparse_vm.raw</span>, <span class="mono">vm_img1.raw</span>, <span class="mono">vm_img2.raw</span>). Worker threads use <span class="mono">lseek(SEEK_DATA/SEEK_HOLE)</span> to leap across sparse holes without reading them, hash non-zero records in one memory pass, coalesce adjacent verified runs into a single <span class="mono">copy_file_range(2)</span> call, and update <span class="mono">live_stats</span> after atomic swap.
+          </p>
+        </div>
       </div>
 
-      <div class="card">
-        <h2>Measured OpenZFS 2.2.2 Space Reclamation (QEMU/KVM Ubuntu 24.04)</h2>
-        <div id="vm-bars"></div>
+      <div class="instrument">
+        <div class="instrument-bar">
+          <div class="btn-row">
+            <button id="f2-play" class="btn btn-primary" type="button">Play Sweep</button>
+            <button id="f2-prev" class="btn" type="button">Prev</button>
+            <button id="f2-next" class="btn" type="button">Next</button>
+            <button id="f2-reset" class="btn" type="button">Reset</button>
+          </div>
+          <span id="f2-badge" class="mono" style="font-size:12px; color:var(--ink-muted);">Stage 1 / 5</span>
+        </div>
+
+        <div class="canvas-stage">
+          <canvas id="f2-canvas" height="340" aria-label="Animated block-level deduplication and SEEK_DATA sparse skipping diagram"></canvas>
+        </div>
+
+        <div class="inspector-detail" style="border-right:none; border-top:1px solid var(--rule);">
+          <h3 id="f2-title" class="step-title"></h3>
+          <p id="f2-desc" class="step-desc"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- FIGURE 3: Interactive Logarithmic Scaling Observatory (1 -> 100B) -->
+    <section id="fig3" class="figure-section">
+      <div class="figure-head">
+        <div>
+          <h2 class="section-heading">Figure 3. Logarithmic Scaling Observatory (10⁰ → 10¹¹) &amp; Hardware Roofline</h2>
+          <p class="figure-caption">
+            Empirical host benchmarks on <strong>AMD Ryzen 9 9950X</strong> (16C/32T, Linux 7.4, <span class="mono">rustc 1.101.0</span>) comparing revision <span class="mono">fea6c6e</span> (baseline) against <span class="mono">1bbd783</span> (optimized). Hover any plotted order of magnitude to inspect exact measured (<span class="tag tag-m">M</span>), OLS projected (<span class="tag tag-p">P</span>), and out-of-range (<span class="tag tag-na">N/A</span>) telemetry.
+          </p>
+        </div>
       </div>
 
-      <div class="card" style="overflow-x:auto;">
-        <h2>Pool Topologies Verified (PASS 36/36, FAIL 0)</h2>
-        <table>
-          <thead>
-            <tr><th>Pool</th><th>Topology</th><th>Compression</th><th>bclonesaved</th><th>Ratio</th><th>Scrub</th></tr>
-          </thead>
-          <tbody class="mono">
-            <tr><td>testpool</td><td style="font-family:sans-serif;">single-disk + cross-ds</td><td>off</td><td class="text-ok">30,670,848 B</td><td>3.25x</td><td class="text-ok">0 repaired, 0 errors</td></tr>
-            <tr><td>mpool</td><td style="font-family:sans-serif;">mirror (2 disks)</td><td>lz4</td><td class="text-ok">6,291,456 B</td><td>2.00x</td><td class="text-ok">No known data errors</td></tr>
-            <tr><td>rpool1</td><td style="font-family:sans-serif;">raidz1 (3 disks)</td><td>zstd</td><td class="text-ok">6,285,312 B</td><td>2.00x</td><td class="text-ok">No known data errors</td></tr>
-          </tbody>
-        </table>
+      <div class="instrument">
+        <div class="instrument-bar">
+          <div class="btn-row" role="tablist" aria-label="Benchmark chart view">
+            <button class="btn btn-active" data-chart="files" type="button">File-Count Scaling (1 → 100B)</button>
+            <button class="btn" data-chart="bytes" type="button">Byte-Volume Scaling (1 → 100B)</button>
+            <button class="btn" data-chart="shani" type="button">SHA-NI Instruction Roofline</button>
+          </div>
+          <span id="f3-formula" class="mono" style="font-size:11.5px; color:var(--ink-muted);">T(N) = Θ(N) parallel walk · crossover N ≈ 200</span>
+        </div>
+
+        <div class="canvas-stage" id="f3-stage">
+          <canvas id="f3-canvas" height="360" aria-label="Interactive logarithmic scaling plot"></canvas>
+          <div id="f3-tooltip" class="chart-tooltip" role="status" aria-live="polite"></div>
+        </div>
+
+        <div class="telemetry-strip">
+          <div class="tel-cell"><div class="tel-label">Manifest Verify (512 MiB)</div><div class="tel-val ok">33.3 ms (45.96×)</div></div>
+          <div class="tel-cell"><div class="tel-label">Manifest Write (512 MiB)</div><div class="tel-val ok">46.1 ms (31.92×)</div></div>
+          <div class="tel-cell"><div class="tel-label">100K-File Scan</div><div class="tel-val ok">126.3 ms (3.49×)</div></div>
+          <div class="tel-cell"><div class="tel-label">1 GB Scan Rate</div><div class="tel-val">38.17 GiB/s</div></div>
+          <div class="tel-cell"><div class="tel-label">SHA-256 Instructions</div><div class="tel-val ok">35.05B → 1.42B</div></div>
+        </div>
+
+        <div class="table-wrap" style="border-top:1px solid var(--rule);">
+          <table class="sci-table" id="f3-table">
+            <thead id="f3-thead"></thead>
+            <tbody id="f3-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- FIGURE 4: Empirical OpenZFS 2.2.2 VM Validation & Safety Matrix -->
+    <section id="fig4" class="figure-section">
+      <div class="figure-head">
+        <div>
+          <h2 class="section-heading">Figure 4. OpenZFS 2.2.2 VM Validation &amp; Failure-Mode Proof Table</h2>
+          <p class="figure-caption">
+            Executed inside a disposable QEMU/KVM Ubuntu 24.04 Noble VM (<span class="mono">zfs-2.2.2-0ubuntu9.5</span>, kernel <span class="mono">6.8.0-155-generic</span>) over three dedicated virtio-blk disks across single-disk, cross-dataset, mirror, and RAIDZ1 pools. Every run completes with manifest verification and <span class="mono">zpool scrub -w</span>.
+          </p>
+        </div>
       </div>
 
-      <div class="card">
-        <h2>Quick Start</h2>
-        <pre class="mono">cargo build --release
+      <div class="instrument">
+        <div class="reclaim-panel" style="border-top:none;">
+          <div>
+            <div class="bar-head"><span><strong>testpool</strong> physical allocated (before dedup)</span><span class="mono">49,283,072 B (47.00 MiB)</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:98.6%; background:var(--amber);"></div></div>
+          </div>
+          <div>
+            <div class="bar-head"><span><strong>testpool</strong> physical allocated (after TXG async free)</span><span class="mono tag-ok">18,796,544 B (17.93 MiB · -61.86%)</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:37.6%; background:var(--emerald);"></div></div>
+          </div>
+          <div>
+            <div class="bar-head"><span><strong>testpool</strong> kernel BRT <span class="mono">bclonesaved</span></span><span class="mono" style="color:var(--cobalt);">30,670,848 B (29.25 MiB · bcloneratio 3.25×)</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:61.3%; background:var(--cobalt);"></div></div>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="sci-table">
+            <thead>
+              <tr>
+                <th>Pool</th>
+                <th>Topology &amp; Compression</th>
+                <th class="num">bclonesaved</th>
+                <th class="num">bcloneratio</th>
+                <th class="num">Errors</th>
+                <th>zpool scrub -w</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono">testpool</td>
+                <td>Single disk + cross-dataset (<span class="mono">ds1 ↔ ds2</span>, off)</td>
+                <td class="num tag-ok">30,670,848 B</td>
+                <td class="num">3.25×</td>
+                <td class="num">0</td>
+                <td class="mono tag-ok">repaired 0B · 0 errors</td>
+              </tr>
+              <tr>
+                <td class="mono">mpool</td>
+                <td>2-disk Mirror (<span class="mono">compression=lz4</span>)</td>
+                <td class="num tag-ok">6,291,456 B</td>
+                <td class="num">2.00×</td>
+                <td class="num">0</td>
+                <td class="mono tag-ok">No known data errors</td>
+              </tr>
+              <tr>
+                <td class="mono">rpool1</td>
+                <td>3-disk RAIDZ1 (<span class="mono">compression=zstd</span>)</td>
+                <td class="num tag-ok">6,285,312 B</td>
+                <td class="num">2.00×</td>
+                <td class="num">0</td>
+                <td class="mono tag-ok">No known data errors</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="table-wrap" style="border-top:1px solid var(--rule);">
+          <table class="sci-table">
+            <thead>
+              <tr>
+                <th>Failure Mode / Edge Case</th>
+                <th>Low-Level Enforcement</th>
+                <th>Empirical VM Gate</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Kernel block cloning disabled</strong></td>
+                <td>Inspects <span class="mono">feature@block_cloning</span> &amp; <span class="mono">/sys/module/zfs/parameters/zfs_bclone_enabled</span></td>
+                <td class="mono tag-ok">TEST 0 · Refused safely</td>
+              </tr>
+              <tr>
+                <td><strong>Hash collision / partial diff</strong></td>
+                <td>Mandatory <span class="mono">verify_equal_range_bufs</span> via <span class="mono">pread(2)</span> before every clone</td>
+                <td class="mono tag-ok">verify_mismatches = 0</td>
+              </tr>
+              <tr>
+                <td><strong>Concurrent file mutation</strong></td>
+                <td>Re-checks <span class="mono">(dev, ino, size, mtime_ns, ctime_ns)</span> before &amp; immediately pre-rename</td>
+                <td class="mono tag-ok">skipped_changed guard</td>
+              </tr>
+              <tr>
+                <td><strong>Metadata / xattr / timestamp drift</strong></td>
+                <td>Strict <span class="mono">fchown → fchmod(07777) → fsetxattr → futimens</span> before <span class="mono">fsync</span></td>
+                <td class="mono tag-ok">TEST 6 · 751, 1000:1000, xattr</td>
+              </tr>
+              <tr>
+                <td><strong>Sparse file materialization</strong></td>
+                <td><span class="mono">SEEK_DATA/SEEK_HOLE</span> + <span class="mono">fast_hash128_nonzero</span> leaves zero holes unallocated</td>
+                <td class="mono tag-ok">TEST 6 · 529 → 529 blocks</td>
+              </tr>
+              <tr>
+                <td><strong>Hardlink / symlink / FIFO</strong></td>
+                <td>Skips <span class="mono">nlink &gt; 1</span> rename by default; <span class="mono">lstat</span> only, never follows symlinks</td>
+                <td class="mono tag-ok">TEST 6 · ino &amp; nlink=2 intact</td>
+              </tr>
+              <tr>
+                <td><strong>Canonical file deleted later</strong></td>
+                <td>Symmetric OpenZFS BRT refcounts (<span class="mono">2 → 1</span>); no parent→child dependency</td>
+                <td class="mono tag-ok">TEST 9 · Clones SHA-256 equal</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Reproducible CLI Protocol -->
+      <div class="protocol-box">
+        <div class="protocol-head">
+          <span>Reproducible Build, Execution &amp; Verification Protocol</span>
+          <button id="copy-cli" class="btn" type="button">Copy Commands</button>
+        </div>
+        <pre id="cli-code" class="protocol-code"># Build optimized zero-dependency release binary (839 KB)
+cargo build --release
+
+# 1. Inspect pool health, feature@block_cloning, and BRT counters
 ./target/release/zfsdedup status /tank
+
+# 2. Read-only scan + hardware SHA-NI verification manifest
 ./target/release/zfsdedup scan --manifest /tmp/manifest.txt /tank/ds1 /tank/ds2
+
+# 3. Execute verified offline deduplication (whole-file + 128K recordsize blocks)
 ./target/release/zfsdedup run /tank/ds1 /tank/ds2
-./target/release/zfsdedup verify /tmp/manifest.txt</pre>
+
+# 4. Verify 100% bit-for-bit integrity &amp; run full QEMU/KVM OpenZFS VM test suite
+./target/release/zfsdedup verify /tmp/manifest.txt
+./tests/vm/run_vm_tests.sh</pre>
       </div>
     </section>
+  </main>
 
-    <footer>
-      Zero-dependency Rust tool verified on Ubuntu 24.04 Noble / OpenZFS 2.2.2 &middot;
-      <a href="https://github.com/maci0/zfsdedup">maci0/zfsdedup</a> &middot;
-      <a href="https://github.com/maci0/zfsdedup/blob/main/docs/architecture.md">Architecture</a> &middot;
+  <footer>
+    <span><strong>zfsdedup</strong> · Zero-dependency Rust · Verified on OpenZFS 2.2.2 (PASS 36/36)</span>
+    <span style="display:flex; gap:16px;">
+      <a href="https://github.com/maci0/zfsdedup">GitHub</a>
+      <a href="https://github.com/maci0/zfsdedup/blob/main/docs/architecture.md">Low-Level Architecture</a>
       <a href="https://github.com/maci0/zfsdedup/blob/main/docs/performance.md">Performance Report</a>
-    </footer>
-  </div>
+    </span>
+  </footer>
 
   <script>
-    const root = document.documentElement;
-    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
-      root.classList.add('light');
+    // ===================== THEME ENGINE =====================
+    const htmlEl = document.documentElement;
+    const themeBtn = document.getElementById('theme-btn');
+    function syncThemeLabel() {
+      themeBtn.textContent = htmlEl.classList.contains('light') ? 'Lab Dark' : 'Paper Mode';
     }
-    document.getElementById('theme-toggle').addEventListener('click', () => {
-      root.classList.toggle('light');
-      drawWhole();
-      drawBlock();
+    themeBtn.addEventListener('click', () => {
+      htmlEl.classList.toggle('light');
+      syncThemeLabel();
+      drawFig1();
+      drawFig2();
+      drawFig3();
     });
+    syncThemeLabel();
 
-    function cssVar(n) { return getComputedStyle(root).getPropertyValue(n).trim(); }
-    function themeColors() {
+    function C(name) { return getComputedStyle(htmlEl).getPropertyValue(name).trim(); }
+    function pal() {
       return {
-        fg: cssVar('--fg'), muted: cssVar('--muted'), card: cssVar('--card'), bg: cssVar('--bg'),
-        border: cssVar('--border'), primary: cssVar('--primary'), success: cssVar('--success'),
-        warning: cssVar('--warning'), error: cssVar('--error'), c1: cssVar('--c1'), c2: cssVar('--c2'),
+        bg: C('--bg'), surface: C('--surface'), surface2: C('--surface-2'),
+        ink: C('--ink'), muted: C('--ink-muted'), rule: C('--rule'), ruleStrong: C('--rule-strong'),
+        cobalt: C('--cobalt'), emerald: C('--emerald'), amber: C('--amber'),
+        crimson: C('--crimson'), violet: C('--violet'),
       };
     }
 
-    function setupCanvas(canvas, cssHeight) {
+    function prepCanvas(canvas, cssH) {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.max(canvas.parentElement.clientWidth - 30, 620);
+      const w = Math.max(canvas.parentElement.clientWidth - 28, 700);
       canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(cssHeight * dpr);
+      canvas.height = Math.floor(cssH * dpr);
       canvas.style.width = w + 'px';
-      canvas.style.height = cssHeight + 'px';
+      canvas.style.height = cssH + 'px';
       const ctx = canvas.getContext('2d');
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      return { ctx, w, h: cssHeight };
+      return { ctx, w, h: cssH };
     }
 
-    function roundRect(ctx, x, y, w, h, r) {
+    function rrect(ctx, x, y, w, h, r) {
       ctx.beginPath();
       ctx.moveTo(x + r, y);
       ctx.arcTo(x + w, y, x + w, y + h, r);
@@ -374,352 +957,825 @@
       ctx.closePath();
     }
 
-    function drawArrow(ctx, x1, y1, x2, y2, color, dashed, progress) {
+    function arrow(ctx, x1, y1, x2, y2, color, dashed, t, pulse) {
       ctx.save();
-      ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 2;
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 2;
       if (dashed) ctx.setLineDash([5, 4]);
-      const p = progress ?? 1;
-      const ex = x1 + (x2 - x1) * p, ey = y1 + (y2 - y1) * p;
-      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(ex, ey); ctx.stroke();
+      const p = t ?? 1;
+      const ex = x1 + (x2 - x1) * p;
+      const ey = y1 + (y2 - y1) * p;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
       if (p > 0.85) {
-        const ang = Math.atan2(y2 - y1, x2 - x1);
+        const a = Math.atan2(y2 - y1, x2 - x1);
         ctx.setLineDash([]);
         ctx.beginPath();
         ctx.moveTo(ex, ey);
-        ctx.lineTo(ex - 7 * Math.cos(ang - 0.4), ey - 7 * Math.sin(ang - 0.4));
-        ctx.lineTo(ex - 7 * Math.cos(ang + 0.4), ey - 7 * Math.sin(ang + 0.4));
-        ctx.closePath(); ctx.fill();
+        ctx.lineTo(ex - 7 * Math.cos(a - 0.38), ey - 7 * Math.sin(a - 0.38));
+        ctx.lineTo(ex - 7 * Math.cos(a + 0.38), ey - 7 * Math.sin(a + 0.38));
+        ctx.closePath();
+        ctx.fill();
+      }
+      if (pulse !== undefined) {
+        const px = x1 + (x2 - x1) * pulse;
+        const py = y1 + (y2 - y1) * pulse;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(px, py, 3.8, 0, Math.PI * 2);
+        ctx.fill();
       }
       ctx.restore();
     }
 
-    document.querySelectorAll('.tab-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
-        document.querySelectorAll('section[id^="tab-"]').forEach(s => s.classList.add('hidden'));
-        document.getElementById('tab-' + btn.dataset.tab).classList.remove('hidden');
-        drawWhole(); drawBlock();
-      });
-    });
-
-    const WHOLE_STEPS = [
+    // ===================== FIGURE 1: 4-LAYER BRT KERNEL SIMULATOR =====================
+    const F1_STEPS = [
       {
-        title: '1. Initial State — Separate Physical Blocks',
-        desc: 'dup_canon.bin (ino #101) and dup_copy1.bin (ino #204) hold identical 8 MiB payloads stored at different disk addresses (DVAs 0x100..0x103 vs 0x200..0x203).',
-        code: 'zpool get -H -p health,size,allocated,free,feature@block_cloning,bcloneused,bclonesaved testpool',
-        alloc: '16.0 MiB', saved: '0.0 MiB', ratio: '1.00x', inode: 'ino #204 (orig)',
+        title: '1. Initial State — Disjoint Physical DVAs',
+        desc: 'dup_canon.bin (ino #101) and dup_copy1.bin (ino #204) contain identical 8 MiB payloads stored on separate physical disk slabs (DVAs 0x100..0x103 and 0x200..0x203). Single zpool get confirms ONLINE health and zfs_bclone_enabled=1.',
+        trace: '$ zpool get -H -p health,size,allocated,free,feature@block_cloning,bcloneused,bclonesaved testpool\n→ health=ONLINE  feature@block_cloning=active  zfs_bclone_enabled=1',
+        alloc: '16.00 MiB', saved: '0.00 MiB', ratio: '1.00×', ref: '1', ino: 'ino #204 (orig)',
       },
       {
-        title: '2. Parallel fast_hash128 + Mandatory Byte-for-Byte Verify',
-        desc: 'Grouped by st_size, filtered by parallel 3x4 KiB sample hash + full-file fast_hash128, then verified byte-for-byte with pread(2). Hashes alone are never trusted.',
-        code: 'verify_equal_range_bufs(&src, 0, &tgt, 0, 8388608, &mut buf_a, &mut buf_b) == Ok(true)',
-        alloc: '16.0 MiB', saved: '0.0 MiB', ratio: '1.00x', inode: 'ino #204 (verified)',
+        title: '2. Parallel fast_hash128 + Mandatory pread(2) Byte Verification',
+        desc: 'Size collision triggers parallel 3×4 KiB sample hash + full-file fast_hash128. Before any write, verify_equal_range_bufs() compares every byte via offset-independent pread(2) with reusable 512 KiB buffers.',
+        trace: 'pread64(src_fd, buf_a, 524288, off) == pread64(tgt_fd, buf_b, 524288, off)  [16/16 slabs]\n→ VERIFY_OK: 8,388,608 / 8,388,608 bytes bit-identical',
+        alloc: '16.00 MiB', saved: '0.00 MiB', ratio: '1.00×', ref: '1', ino: 'ino #204 (verified)',
       },
       {
-        title: '3. Create Same-Directory Temp File',
-        desc: 'Opens .zfsdedup.tmp.<pid>.<seq> (O_CREAT|O_EXCL, 0600) in the same directory as dup_copy1.bin so rename(2) is atomic. Wrapped in an RAII guard that unlinks on any error.',
-        code: 'open(".zfsdedup.tmp.412.0", O_RDWR|O_CREAT|O_EXCL, 0600)',
-        alloc: '16.0 MiB', saved: '0.0 MiB', ratio: '1.00x', inode: 'tmp ino #309 created',
+        title: '3. Allocate Same-Directory Temp Inode (TempFileGuard)',
+        desc: 'Opens .zfsdedup.tmp.<pid>.<seq> with O_CREAT|O_EXCL and mode 0600 inside the exact parent directory of dup_copy1.bin (guaranteeing same dataset and atomic POSIX rename). An RAII guard unlinks it on any error.',
+        trace: 'openat(parent_dir, ".zfsdedup.tmp.412.0", O_RDWR|O_CREAT|O_EXCL, 0600) = 6 (ino #309)',
+        alloc: '16.00 MiB', saved: '0.00 MiB', ratio: '1.00×', ref: '1', ino: 'tmp #309 open',
       },
       {
-        title: '4. Block Clone via copy_file_range(2)',
-        desc: 'OpenZFS creates block pointers in tmp pointing to DVAs 0x100..0x103 and increments their BRT refcount (1 -> 2). Zero data blocks are read or copied on disk.',
-        code: 'copy_file_range(src_fd, &0, tmp_fd, &0, 8388608, 0)  // BRT refcount: 1 -> 2',
-        alloc: '16.0 MiB', saved: '8.0 MiB', ratio: '2.00x', inode: 'tmp -> DVAs 0x100..0x103',
+        title: '4. Zero-Copy Block Cloning via copy_file_range(2)',
+        desc: 'zfs_clone_range() in the OpenZFS kernel driver copies only block pointers into tmp #309 pointing to DVAs 0x100..0x103 and increments their BRT reference counts (1 → 2). Zero payload bytes are read or rewritten.',
+        trace: 'copy_file_range(src_fd, &0, tmp_fd, &0, 8388608, 0) = 8388608\n→ ZFS BRT: DVA 0x100..0x103 refcount 1 → 2  (0 bytes physical disk write)',
+        alloc: '16.00 MiB', saved: '8.00 MiB', ratio: '2.00×', ref: '2', ino: 'tmp #309 → 0x100',
       },
       {
-        title: '5. Preserve Metadata + fsync(tmp)',
-        desc: 'Copies metadata in strict order: fchown first (so setuid/setgid are not cleared), then fchmod(mode & 0o7777), xattrs, and nanosecond futimens, followed by fsync.',
-        code: 'fchown(tmp, 1000, 1000); fchmod(tmp, 0751); fsetxattr(...); futimens(...); fsync(tmp);',
-        alloc: '16.0 MiB', saved: '8.0 MiB', ratio: '2.00x', inode: 'tmp meta synced',
+        title: '5. Strict-Order Metadata Preservation + fsync(tmp)',
+        desc: 'Restores ownership first (fchown clears setuid/setgid if called after chmod), then fchmod(mode & 0o7777), extended attributes (fsetxattr), nanosecond timestamps (futimens), and flushes tmp #309 with fsync(2).',
+        trace: 'fchown(6, 1000, 1000) = 0; fchmod(6, 0751) = 0;\nfsetxattr(6, "user.zfsdedup_test", ...) = 0; futimens(6, [atime, mtime]) = 0; fsync(6) = 0;',
+        alloc: '16.00 MiB', saved: '8.00 MiB', ratio: '2.00×', ref: '2', ino: 'tmp #309 durable',
       },
       {
-        title: '6. Re-Verify & Atomic rename(2)',
-        desc: 'Re-checks lstat(target) and fstat(src) to abort if either changed concurrently. Executes atomic rename(tmp, dup_copy1.bin) and fsync(parent_dir).',
-        code: 'rename(".zfsdedup.tmp.412.0", "dup_copy1.bin"); fsync(dir_fd);',
-        alloc: '16.0 MiB', saved: '8.0 MiB', ratio: '2.00x', inode: 'ino #309 (live!)',
+        title: '6. Concurrent-Write Re-Check & Atomic rename(2)',
+        desc: 'Re-verifies lstat(dup_copy1.bin) and fstat(src_fd) to abort if either file changed during cloning. Atomically swaps tmp #309 onto dup_copy1.bin via rename(2) and fsyncs the parent directory.',
+        trace: 'lstat("dup_copy1.bin") == expected_stat && fstat(src_fd) == expected_stat\nrename(".zfsdedup.tmp.412.0", "dup_copy1.bin") = 0; fsync(parent_dir) = 0;',
+        alloc: '16.00 MiB', saved: '8.00 MiB', ratio: '2.00×', ref: '2', ino: 'ino #309 (live!)',
       },
       {
-        title: '7. Async TXG Frees Old Duplicate Blocks',
-        desc: 'Old inode #204 is unlinked; OpenZFS asynchronously returns DVAs 0x200..0x203 to the pool free map during TXG sync. Real allocated space drops from 16 MiB to 8 MiB.',
-        code: 'zpool sync testpool && zpool wait -t free testpool  // DVAs 0x200..0x203 freed',
-        alloc: '8.0 MiB', saved: '8.0 MiB', ratio: '2.00x', inode: 'ino #309 (cloning active)',
+        title: '7. Asynchronous TXG Sync Frees Duplicate Slabs',
+        desc: 'Unlinked inode #204 releases DVAs 0x200..0x203 back to the ZFS pool free space map during the next TXG sync. Physical allocated capacity drops by 50% (16 MiB → 8 MiB).',
+        trace: 'zpool sync testpool && zpool wait -t free testpool\n→ TXG commit: DVAs 0x200..0x203 freed  (alloc: 16.00 → 8.00 MiB)',
+        alloc: '8.00 MiB', saved: '8.00 MiB', ratio: '2.00×', ref: '2', ino: 'ino #309 (BRT active)',
       },
     ];
 
-    let wStep = 0, wCanonDeleted = false, wTimer = null, wAnimT = 1, wAnimRaf = null;
+    let f1Step = 0;
+    let f1Fault = null; // null | 'bitflip' | 'sigkill' | 'delcanon'
+    let f1Timer = null;
+    let f1Phase = 0;
+    let f1StepT = 1;
 
-    function renderWholeList() {
-      const list = document.getElementById('w-steps-list');
-      list.innerHTML = WHOLE_STEPS.map((s, i) =>
-        `<button data-wstep="${i}" class="step-item ${i === wStep ? 'active' : ''}"><span class="mono text-muted">${i + 1}.</span> ${s.title.replace(/^\d+\.\s*/, '')}</button>`
-      ).join('');
-      list.querySelectorAll('button').forEach(b => b.addEventListener('click', () => setWholeStep(Number(b.dataset.wstep))));
+    function renderF1Rail() {
+      const rail = document.getElementById('f1-rail');
+      rail.innerHTML = F1_STEPS.map((s, i) => `
+        <button class="step-pill ${i === f1Step && !f1Fault ? 'active' : ''}" data-s="${i}" type="button">
+          <span class="step-num">0${i + 1}</span>
+          <span>${s.title.replace(/^\d+\.\s*/, '')}</span>
+        </button>
+      `).join('');
+      rail.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+        f1Fault = null;
+        setF1Step(Number(b.dataset.s));
+      }));
     }
 
-    function setWholeStep(i) {
-      wStep = Math.max(0, Math.min(WHOLE_STEPS.length - 1, i));
-      if (wStep < 6) wCanonDeleted = false;
-      wAnimT = 0;
-      const start = performance.now();
-      if (wAnimRaf) cancelAnimationFrame(wAnimRaf);
-      const tick = now => {
-        wAnimT = Math.min(1, (now - start) / 480);
-        drawWhole();
-        if (wAnimT < 1) wAnimRaf = requestAnimationFrame(tick);
-      };
-      wAnimRaf = requestAnimationFrame(tick);
-      updateWholeUI();
+    function setF1Step(n) {
+      f1Step = Math.max(0, Math.min(F1_STEPS.length - 1, n));
+      if (f1Step < 6 && f1Fault === 'delcanon') f1Fault = null;
+      f1StepT = 0;
+      updateF1UI();
     }
 
-    function updateWholeUI() {
-      const s = WHOLE_STEPS[wStep];
-      document.getElementById('w-step-badge').textContent = `Step ${wStep + 1} / ${WHOLE_STEPS.length}`;
-      if (wCanonDeleted) {
-        document.getElementById('w-title').textContent = 'Canonical Deleted — Clone 100% Intact (Test 9)';
-        document.getElementById('w-desc').textContent = 'Because OpenZFS BRT entries are symmetric CoW references, deleting dup_canon.bin simply decrements BRT refcounts from 2 -> 1. dup_copy1.bin stays 100% intact.';
-        document.getElementById('w-code').textContent = 'rm dup_canon.bin  // BRT refcount: 2 -> 1; dup_copy1.bin SHA-256 unchanged!';
-        document.getElementById('w-alloc').textContent = '8.0 MiB';
-        document.getElementById('w-saved').textContent = '0.0 MiB';
-        document.getElementById('w-ratio').textContent = '1.00x';
-        document.getElementById('w-inode').textContent = 'ino #309 (sole owner)';
+    function updateF1UI() {
+      const s = F1_STEPS[f1Step];
+      const titleEl = document.getElementById('f1-title');
+      const descEl = document.getElementById('f1-desc');
+      const traceEl = document.getElementById('f1-trace');
+      const allocEl = document.getElementById('f1-alloc');
+      const savedEl = document.getElementById('f1-saved');
+      const ratioEl = document.getElementById('f1-ratio');
+      const refEl = document.getElementById('f1-ref');
+      const inoEl = document.getElementById('f1-ino');
+
+      [allocEl, savedEl, ratioEl, refEl, inoEl].forEach(e => e.className = 'tel-val');
+
+      if (f1Fault === 'bitflip') {
+        titleEl.textContent = 'FAULT INJECTED — 1-Bit Flip Caught by Mandatory pread(2) Verification (Invariant I₂)';
+        descEl.textContent = 'Even under a hypothetical hash collision, verify_equal_range_bufs() compares every byte via pread(2), detects the 1-bit divergence at offset 0x40120, increments verify_mismatches, and aborts immediately with zero bytes altered.';
+        traceEl.textContent = 'pread64(src_fd, buf_a, 524288, 0) vs pread64(tgt_fd, buf_b, 524288, 0)\n! BYTE MISMATCH at offset 0x040120 (0x9a != 0x9b) → ABORT CLONE (0 bytes modified)';
+        allocEl.textContent = '16.00 MiB';
+        savedEl.textContent = '0.00 MiB';
+        ratioEl.textContent = '1.00×';
+        refEl.textContent = '1';
+        inoEl.textContent = 'ino #204 (SAFE)';
+        inoEl.classList.add('err');
+      } else if (f1Fault === 'sigkill') {
+        titleEl.textContent = 'FAULT INJECTED — Mid-Clone SIGKILL / Power Loss (Invariant I₃)';
+        descEl.textContent = 'Process terminated abruptly during Step 4 before rename(2). Original dup_copy1.bin (ino #204) was never opened for writing and remains 100% intact. The orphaned .zfsdedup.tmp.* file is ignored on subsequent scans and safely unlinked.';
+        traceEl.textContent = 'SIGKILL received during copy_file_range() — rename(2) NEVER EXECUTED\n→ dup_copy1.bin (ino #204) 100% intact · .zfsdedup.tmp.* unlinked / skipped';
+        allocEl.textContent = '16.00 MiB';
+        savedEl.textContent = '0.00 MiB';
+        ratioEl.textContent = '1.00×';
+        refEl.textContent = '1';
+        inoEl.textContent = 'ino #204 (UNTOUCHED)';
+        inoEl.classList.add('warn');
+      } else if (f1Fault === 'delcanon') {
+        titleEl.textContent = 'INVARIANT I₄ PROVEN — Canonical Unlinked, Clone Remains 100% Intact (VM Test 9)';
+        descEl.textContent = 'OpenZFS BRT entries are symmetric CoW references rather than parent→child snapshots. Removing dup_canon.bin simply decrements BRT refcounts from 2 → 1; dup_copy1.bin retains sole ownership of DVAs 0x100..0x103 with identical SHA-256.';
+        traceEl.textContent = 'unlink("dup_canon.bin") = 0  // BRT refcount 2 → 1\nsha256sum dup_copy1.bin → 0556c2d0...be3d54 (100% MATCH)';
+        allocEl.textContent = '8.00 MiB';
+        savedEl.textContent = '0.00 MiB';
+        ratioEl.textContent = '1.00×';
+        refEl.textContent = '1 (sole owner)';
+        refEl.classList.add('ok');
+        inoEl.textContent = 'ino #309 (INTACT)';
+        inoEl.classList.add('ok');
       } else {
-        document.getElementById('w-title').textContent = s.title;
-        document.getElementById('w-desc').textContent = s.desc;
-        document.getElementById('w-code').textContent = s.code;
-        document.getElementById('w-alloc').textContent = s.alloc;
-        document.getElementById('w-saved').textContent = s.saved;
-        document.getElementById('w-ratio').textContent = s.ratio;
-        document.getElementById('w-inode').textContent = s.inode;
+        titleEl.textContent = s.title;
+        descEl.textContent = s.desc;
+        traceEl.textContent = s.trace;
+        allocEl.textContent = s.alloc;
+        savedEl.textContent = s.saved;
+        if (f1Step >= 3) savedEl.classList.add('ok');
+        ratioEl.textContent = s.ratio;
+        refEl.textContent = s.ref;
+        if (f1Step >= 3) refEl.classList.add('ok');
+        inoEl.textContent = s.ino;
+        if (f1Step >= 5) inoEl.classList.add('ok');
       }
-      document.getElementById('w-prev').disabled = wStep === 0;
-      document.getElementById('w-next').disabled = wStep === WHOLE_STEPS.length - 1;
-      document.getElementById('w-del-canon').disabled = wStep < 6 || wCanonDeleted;
-      renderWholeList();
+
+      document.getElementById('f1-prev').disabled = f1Step === 0 && !f1Fault;
+      document.getElementById('f1-next').disabled = f1Step === F1_STEPS.length - 1 && !f1Fault;
+      document.getElementById('f1-del-canon').disabled = f1Step < 6 || f1Fault === 'delcanon';
+      renderF1Rail();
     }
 
-    function drawWhole() {
-      const canvas = document.getElementById('whole-canvas');
-      if (!canvas || canvas.offsetParent === null) return;
-      const { ctx, w, h } = setupCanvas(canvas, 330);
-      const col = themeColors();
+    function drawFig1() {
+      const canvas = document.getElementById('f1-canvas');
+      if (!canvas) return;
+      const { ctx, w, h } = prepCanvas(canvas, 380);
+      const p = pal();
       ctx.clearRect(0, 0, w, h);
 
-      ctx.font = '600 12px system-ui, sans-serif';
-      ctx.fillStyle = col.muted;
-      ctx.fillText('FILES (DNODES)', 24, 24);
-      ctx.fillText('ZFS BRT (REFCOUNTS)', w * 0.42, 24);
-      ctx.fillText('PHYSICAL DVAs ON DISK', w * 0.72, 24);
+      // 4 Architectural Column Bands
+      const colW = w / 4;
+      const headers = ['I. USERSPACE ENGINE', 'II. VFS / SYSCALL LAYER', 'III. ZFS DMU & BRT', 'IV. PHYSICAL VDEV SLABS'];
+      headers.forEach((lbl, idx) => {
+        const x = idx * colW;
+        if (idx > 0) {
+          ctx.strokeStyle = p.rule;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(x, 12);
+          ctx.lineTo(x, h - 12);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.fillStyle = p.muted;
+        ctx.font = '600 11px "IBM Plex Mono", monospace';
+        ctx.fillText(lbl, x + 14, 26);
+      });
 
-      const fileW = Math.min(200, w * 0.28);
-      const dvaW = Math.min(170, w * 0.24);
-      const dvaX = w - dvaW - 20;
-      const brtX = w * 0.42;
+      const boxW = Math.min(205, colW - 28);
+      const c0 = 14;
+      const c1 = colW + 14;
+      const c2 = colW * 2 + 14;
+      const c3 = colW * 3 + 14;
 
-      function drawFileBox(x, y, label, sub, stroke, alpha) {
-        ctx.save(); ctx.globalAlpha = alpha ?? 1;
-        roundRect(ctx, x, y, fileW, 58, 8);
-        ctx.fillStyle = col.bg; ctx.fill();
-        ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.stroke();
-        ctx.fillStyle = col.fg; ctx.font = '600 12px ui-monospace, monospace'; ctx.fillText(label, x + 12, y + 24);
-        ctx.fillStyle = col.muted; ctx.font = '12px ui-monospace, monospace'; ctx.fillText(sub, x + 12, y + 43);
-        ctx.restore();
-      }
-
-      ctx.save();
-      roundRect(ctx, dvaX, 70, dvaW, 66, 8);
-      ctx.fillStyle = col.primary; ctx.globalAlpha = 0.16; ctx.fill(); ctx.globalAlpha = 1;
-      ctx.strokeStyle = col.primary; ctx.lineWidth = 1.5; ctx.stroke();
-      ctx.fillStyle = col.fg; ctx.font = '600 12px ui-monospace, monospace'; ctx.fillText('DVAs 0x100..0x103', dvaX + 12, 96);
-      ctx.fillStyle = col.muted; ctx.font = '12px system-ui, sans-serif'; ctx.fillText('8 MiB physical data', dvaX + 12, 118);
-      ctx.restore();
-
-      const oldFreed = wStep >= 6;
-      ctx.save();
-      roundRect(ctx, dvaX, 190, dvaW, 66, 8);
-      ctx.globalAlpha = oldFreed ? 0.32 : 1;
-      ctx.fillStyle = oldFreed ? col.bg : col.warning;
-      if (!oldFreed) ctx.globalAlpha = 0.14;
-      ctx.fill();
-      ctx.globalAlpha = oldFreed ? 0.55 : 1;
-      ctx.strokeStyle = oldFreed ? col.muted : col.warning;
-      if (oldFreed) ctx.setLineDash([5, 4]);
-      ctx.lineWidth = 1.5; ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = oldFreed ? col.muted : col.fg;
-      ctx.font = '600 12px ui-monospace, monospace'; ctx.fillText('DVAs 0x200..0x203', dvaX + 12, 216);
-      ctx.font = '12px system-ui, sans-serif'; ctx.fillStyle = col.muted;
-      ctx.fillText(oldFreed ? 'FREED (TXG sync)' : '8 MiB duplicate copy', dvaX + 12, 238);
-      ctx.restore();
-
-      const refCount = (wStep >= 3 && !wCanonDeleted) ? 2 : 1;
-      ctx.save();
-      roundRect(ctx, brtX, 74, 128, 58, 8);
-      ctx.fillStyle = col.bg; ctx.fill();
-      ctx.strokeStyle = refCount === 2 ? col.success : col.border; ctx.lineWidth = 2; ctx.stroke();
-      ctx.fillStyle = col.muted; ctx.font = '12px ui-monospace, monospace'; ctx.fillText('0x100..0x103', brtX + 12, 96);
-      ctx.fillStyle = refCount === 2 ? col.success : col.fg; ctx.font = '600 12px ui-monospace, monospace';
-      ctx.fillText(`refcount = ${refCount}`, brtX + 12, 118);
-      ctx.restore();
-
-      if (!wCanonDeleted) {
-        drawFileBox(24, 70, 'dup_canon.bin', 'ino #101 (8 MiB)', col.primary, 1);
-        drawArrow(ctx, 24 + fileW, 99, brtX, 103, col.primary, false, 1);
-        drawArrow(ctx, brtX + 128, 103, dvaX, 103, col.primary, false, 1);
-      } else {
-        drawFileBox(24, 70, 'dup_canon.bin', 'UNLINKED (deleted)', col.error, 0.45);
-      }
-
-      if (wStep < 5) {
-        drawFileBox(24, 190, 'dup_copy1.bin', wStep === 1 ? 'ino #204 (verified!)' : 'ino #204 (8 MiB)', wStep === 1 ? col.success : col.warning, 1);
-        drawArrow(ctx, 24 + fileW, 219, dvaX, 223, col.warning, true, 1);
-      } else {
-        drawFileBox(24, 190, 'dup_copy1.bin', 'ino #309 (CLONE!)', col.success, 1);
-        drawArrow(ctx, 24 + fileW, 212, brtX, 116, col.success, false, 1);
-      }
-
-      if (wStep >= 2 && wStep <= 4) {
-        const label = wStep === 4 ? '.zfsdedup.tmp (fsync)' : '.zfsdedup.tmp.*';
-        drawFileBox(24, 260, label, 'ino #309 (0600->0751)', col.success, 0.4 + 0.6 * wAnimT);
-        if (wStep >= 3) drawArrow(ctx, 24 + fileW, 286, brtX, 122, col.success, false, wStep === 3 ? wAnimT : 1);
-      }
-
-      if (wStep === 1) {
+      function node(x, y, bw, bh, title, sub, stroke, tint, alpha) {
         ctx.save();
-        roundRect(ctx, 24 + fileW + 18, 134, 162, 34, 16);
-        ctx.fillStyle = col.bg; ctx.fill();
-        ctx.strokeStyle = col.success; ctx.lineWidth = 1.5; ctx.stroke();
-        ctx.fillStyle = col.success; ctx.font = '600 12px ui-monospace, monospace';
-        ctx.fillText('pread() 100% EQUAL', 24 + fileW + 30, 155);
+        ctx.globalAlpha = alpha ?? 1;
+        rrect(ctx, x, y, bw, bh, 9);
+        ctx.fillStyle = p.surface;
+        ctx.fill();
+        if (tint) {
+          ctx.save();
+          ctx.globalAlpha = (alpha ?? 1) * 0.14;
+          ctx.fillStyle = tint;
+          ctx.fill();
+          ctx.restore();
+        }
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.75;
+        ctx.stroke();
+        ctx.fillStyle = p.ink;
+        ctx.font = '600 12px "IBM Plex Mono", monospace';
+        ctx.fillText(title, x + 11, y + 23);
+        ctx.fillStyle = p.muted;
+        ctx.font = '11.5px "IBM Plex Mono", monospace';
+        ctx.fillText(sub, x + 11, y + 42);
         ctx.restore();
+      }
+
+      // Column IV: Physical Disk Slabs (4 slabs per file)
+      function drawSlabs(x, y, label, color, freed, bitflip) {
+        ctx.save();
+        ctx.globalAlpha = freed ? 0.3 : 1;
+        rrect(ctx, x, y, boxW, 88, 9);
+        ctx.fillStyle = p.surface;
+        ctx.fill();
+        ctx.strokeStyle = freed ? p.muted : color;
+        if (freed) ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = freed ? p.muted : p.ink;
+        ctx.font = '600 11.5px "IBM Plex Mono", monospace';
+        ctx.fillText(label, x + 11, y + 22);
+        const sw = (boxW - 34) / 4;
+        for (let i = 0; i < 4; i++) {
+          const sx = x + 11 + i * (sw + 4);
+          rrect(ctx, sx, y + 32, sw, 26, 4);
+          ctx.fillStyle = (bitflip && i === 1) ? p.crimson : color;
+          ctx.globalAlpha = freed ? 0.12 : 0.28;
+          ctx.fill();
+          ctx.globalAlpha = freed ? 0.35 : 1;
+          ctx.strokeStyle = (bitflip && i === 1) ? p.crimson : color;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.fillStyle = p.ink;
+          ctx.font = '10.5px "IBM Plex Mono", monospace';
+          ctx.fillText(bitflip && i === 1 ? 'ERR' : `0x${label.includes('100') ? '10' : '20'}${i}`, sx + 4, y + 49);
+        }
+        ctx.fillStyle = p.muted;
+        ctx.font = '11px "IBM Plex Mono", monospace';
+        ctx.fillText(freed ? 'FREED → pool spacemap' : (bitflip ? '1-bit flip @ 0x40120' : '4 × 2 MiB DVA extents'), x + 11, y + 76);
+        ctx.restore();
+      }
+
+      const oldFreed = f1Step >= 6 && !f1Fault || f1Fault === 'delcanon';
+      drawSlabs(c3, 62, 'DVAs 0x100..0x103', p.cobalt, false, false);
+      drawSlabs(c3, 212, 'DVAs 0x200..0x203', p.amber, oldFreed, f1Fault === 'bitflip');
+
+      // Column III: OpenZFS BRT Table
+      const refCount = (f1Fault === 'delcanon' || f1Fault === 'bitflip' || f1Fault === 'sigkill') ? 1 : (f1Step >= 3 ? 2 : 1);
+      const brtColor = refCount === 2 ? p.emerald : p.cobalt;
+      node(c2, 74, boxW, 64, 'BRT: 0x100..0x103', `refcount = ${refCount} (CoW)`, brtColor, refCount === 2 ? p.emerald : p.cobalt, 1);
+      arrow(ctx, c2 + boxW, 106, c3, 106, brtColor, false, 1, (f1Step >= 3 && !f1Fault) ? f1Phase : undefined);
+
+      // Syscall Gate in Column II
+      if (f1Fault === 'bitflip') {
+        node(c1, 142, boxW, 62, 'pread(2) VERIFIER', 'MISMATCH → ABORT!', p.crimson, p.crimson, 1);
+      } else if (f1Fault === 'sigkill') {
+        node(c1, 142, boxW, 62, 'SIGKILL / CRASH', 'rename(2) NOT CALLED', p.amber, p.amber, 1);
+      } else if (f1Step === 1) {
+        node(c1, 142, boxW, 62, 'pread(2) VERIFIER', '8,388,608 B EQUAL ✓', p.emerald, p.emerald, 1);
+      } else if (f1Step === 3) {
+        node(c1, 142, boxW, 62, 'copy_file_range(2)', '0 B data copied (BRT)', p.emerald, p.emerald, 1);
+      } else if (f1Step === 4) {
+        node(c1, 142, boxW, 62, 'fchown→chmod→fsync', 'metadata + durable', p.cobalt, p.cobalt, 1);
+      } else if (f1Step === 5) {
+        node(c1, 142, boxW, 62, 'atomic rename(2)', 'tmp #309 → copy1', p.emerald, p.emerald, 1);
+      } else {
+        node(c1, 142, boxW, 62, 'VFS Syscall Gate', f1Step >= 6 ? 'TXG sync committed' : 'idle / pre-flight OK', p.ruleStrong, null, 0.85);
+      }
+
+      // Column I: Files (Dnodes)
+      if (f1Fault === 'delcanon') {
+        node(c0, 62, boxW, 60, 'dup_canon.bin', 'UNLINKED (deleted)', p.crimson, p.crimson, 0.45);
+      } else {
+        node(c0, 62, boxW, 60, 'dup_canon.bin', 'ino #101 · 8 MiB', p.cobalt, p.cobalt, 1);
+        arrow(ctx, c0 + boxW, 92, c2, 98, p.cobalt, false, 1);
+      }
+
+      const clonedLive = (f1Step >= 5 && f1Fault !== 'bitflip' && f1Fault !== 'sigkill') || f1Fault === 'delcanon';
+      if (!clonedLive) {
+        const tgtColor = f1Fault === 'bitflip' ? p.crimson : p.amber;
+        node(c0, 212, boxW, 60, 'dup_copy1.bin', f1Fault === 'sigkill' ? 'ino #204 (UNTOUCHED)' : 'ino #204 · 8 MiB', tgtColor, tgtColor, 1);
+        arrow(ctx, c0 + boxW, 242, c3, 246, tgtColor, true, 1);
+      } else {
+        node(c0, 212, boxW, 60, 'dup_copy1.bin', 'ino #309 (CLONE ✓)', p.emerald, p.emerald, 1);
+        arrow(ctx, c0 + boxW, 232, c2, 122, p.emerald, false, 1, f1Phase);
+      }
+
+      // Temp file box (Steps 2..4 or SIGKILL)
+      if ((f1Step >= 2 && f1Step <= 4 && !f1Fault) || f1Fault === 'sigkill') {
+        const dead = f1Fault === 'sigkill';
+        node(c0, 296, boxW, 58, '.zfsdedup.tmp.412.0', dead ? 'UNLINKED on recovery' : 'ino #309 (O_EXCL 0600)', dead ? p.crimson : p.emerald, dead ? p.crimson : p.emerald, dead ? 0.45 : 1);
+        if (f1Step >= 3 && !dead) {
+          arrow(ctx, c0 + boxW, 322, c1, 186, p.emerald, false, Math.min(1, f1StepT * 1.4), f1Phase);
+          arrow(ctx, c1 + boxW, 172, c2, 124, p.emerald, false, Math.min(1, f1StepT * 1.4), f1Phase);
+        }
       }
     }
 
-    document.getElementById('w-next').addEventListener('click', () => setWholeStep(wStep + 1));
-    document.getElementById('w-prev').addEventListener('click', () => setWholeStep(wStep - 1));
-    document.getElementById('w-reset').addEventListener('click', () => {
-      if (wTimer) { clearInterval(wTimer); wTimer = null; document.getElementById('w-play').textContent = 'Play'; }
-      wCanonDeleted = false; setWholeStep(0);
+    document.getElementById('f1-next').addEventListener('click', () => { f1Fault = null; setF1Step(f1Step + 1); });
+    document.getElementById('f1-prev').addEventListener('click', () => { f1Fault = null; setF1Step(f1Step - 1); });
+    document.getElementById('f1-reset').addEventListener('click', () => {
+      if (f1Timer) { clearInterval(f1Timer); f1Timer = null; document.getElementById('f1-play').textContent = 'Play Simulation'; }
+      f1Fault = null;
+      setF1Step(0);
     });
-    document.getElementById('w-del-canon').addEventListener('click', () => {
-      wCanonDeleted = true; updateWholeUI(); drawWhole();
+    document.getElementById('f1-fault-bit').addEventListener('click', () => {
+      if (f1Timer) { clearInterval(f1Timer); f1Timer = null; document.getElementById('f1-play').textContent = 'Play Simulation'; }
+      f1Step = 1; f1Fault = 'bitflip'; updateF1UI();
     });
-    document.getElementById('w-play').addEventListener('click', () => {
-      const btn = document.getElementById('w-play');
-      if (wTimer) { clearInterval(wTimer); wTimer = null; btn.textContent = 'Play'; return; }
-      if (wStep === WHOLE_STEPS.length - 1) setWholeStep(0);
+    document.getElementById('f1-fault-kill').addEventListener('click', () => {
+      if (f1Timer) { clearInterval(f1Timer); f1Timer = null; document.getElementById('f1-play').textContent = 'Play Simulation'; }
+      f1Step = 3; f1Fault = 'sigkill'; updateF1UI();
+    });
+    document.getElementById('f1-del-canon').addEventListener('click', () => {
+      f1Step = 6; f1Fault = 'delcanon'; updateF1UI();
+    });
+    document.getElementById('f1-play').addEventListener('click', () => {
+      const btn = document.getElementById('f1-play');
+      if (f1Timer) { clearInterval(f1Timer); f1Timer = null; btn.textContent = 'Play Simulation'; return; }
+      f1Fault = null;
+      if (f1Step === F1_STEPS.length - 1) setF1Step(0);
       btn.textContent = 'Pause';
-      const ms = 2600 - Number(document.getElementById('w-speed').value) * 380;
-      wTimer = setInterval(() => {
-        if (wStep < WHOLE_STEPS.length - 1) setWholeStep(wStep + 1);
-        else { clearInterval(wTimer); wTimer = null; btn.textContent = 'Play'; }
+      const ms = 2500 - Number(document.getElementById('f1-speed').value) * 360;
+      f1Timer = setInterval(() => {
+        if (f1Step < F1_STEPS.length - 1) setF1Step(f1Step + 1);
+        else { clearInterval(f1Timer); f1Timer = null; btn.textContent = 'Play Simulation'; }
       }, ms);
     });
 
-    const BLOCK_STEPS = [
-      { title: '1. Aligned 128 KiB Records & Sparse Holes', desc: 'Files are scanned in recordsize-aligned chunks (128 KiB) across parallel worker threads with reusable 512 KiB L2-friendly scratch buffers.' },
-      { title: '2. SEEK_DATA / SEEK_HOLE + Single-Pass Zero Skip', desc: 'lseek(SEEK_DATA/SEEK_HOLE) skips sparse holes with zero read() calls. Allocated blocks are hashed in one pass via fast_hash128_nonzero(), keeping sparse_vm.raw at 529 blocks.' },
-      { title: '3. Pre-Sized FastBuildHasher Index', desc: 'Non-zero chunks are merged deterministically into a pre-sized HashMap<FastHash, ChunkLoc, FastBuildHasher> (zero SipHash overhead). Self-duplicates are detected too.' },
-      { title: '4. Mandatory pread() Verify & Coalesced copy_file_range', desc: 'Every matching chunk is verified byte-for-byte with reusable buffers; adjacent matches from the same canonical file are coalesced into a single large copy_file_range(2) syscall.' },
-      { title: '5. Update live_stats After Atomic rename(2)', desc: 'After atomic rename(), live_stats[file_idx] updates to the new inode/ctime so later files referencing sparse_vm.raw chunks never emit a false "canonical changed" warning.' },
+    // ===================== FIGURE 2: BLOCK-LEVEL & SEEK_DATA SIMULATOR =====================
+    const F2_STAGES = [
+      { title: '1. Aligned 128 KiB ZFS Recordsize Grid', desc: 'Files exceeding dataset recordsize (128 KiB) enter Phase 2. Worker threads reuse a single 512 KiB L2-friendly scratch buffer across all assigned files.' },
+      { title: '2. lseek(SEEK_DATA / SEEK_HOLE) Leaps Across Sparse Holes', desc: 'Before reading a byte, data_extents() queries kernel extent metadata. All-zero sparse holes in sparse_vm.raw are skipped with zero read() syscalls (529 blocks preserved).' },
+      { title: '3. Single-Pass fast_hash128_nonzero() + Pre-Sized FastBuildHasher Index', desc: 'Allocated 128 KiB slices are checked for zeros and hashed in one pass. Results merge deterministically into a pre-sized HashMap<FastHash, ChunkLoc, FastBuildHasher>.' },
+      { title: '4. Mandatory pread(2) Verify + Coalesced copy_file_range(2)', desc: 'Matching chunks (including self-duplicates in sparse_vm.raw) are verified byte-for-byte; adjacent runs from the same canonical source coalesce into a single copy_file_range(2) call.' },
+      { title: '5. Atomic rename(2) + live_stats[file_idx] Inode Update', desc: 'After sparse_vm.raw is atomically replaced (new inode #401), live_stats updates immediately so vm_img1.raw and vm_img2.raw safely clone from it with zero false warnings.' },
     ];
-    let bStep = 0, bTimer = null;
-    function setBlockStep(i) {
-      bStep = Math.max(0, Math.min(BLOCK_STEPS.length - 1, i));
-      document.getElementById('b-step-badge').textContent = `Step ${bStep + 1} / ${BLOCK_STEPS.length}`;
-      document.getElementById('b-title').textContent = BLOCK_STEPS[bStep].title;
-      document.getElementById('b-desc').textContent = BLOCK_STEPS[bStep].desc;
-      document.getElementById('b-prev').disabled = bStep === 0;
-      document.getElementById('b-next').disabled = bStep === BLOCK_STEPS.length - 1;
-      drawBlock();
+    let f2Stage = 0, f2Timer = null;
+
+    function setF2Stage(s) {
+      f2Stage = Math.max(0, Math.min(F2_STAGES.length - 1, s));
+      document.getElementById('f2-badge').textContent = `Stage ${f2Stage + 1} / ${F2_STAGES.length}`;
+      document.getElementById('f2-title').textContent = F2_STAGES[f2Stage].title;
+      document.getElementById('f2-desc').textContent = F2_STAGES[f2Stage].desc;
+      document.getElementById('f2-prev').disabled = f2Stage === 0;
+      document.getElementById('f2-next').disabled = f2Stage === F2_STAGES.length - 1;
+      drawFig2();
     }
-    function drawBlock() {
-      const canvas = document.getElementById('block-canvas');
-      if (!canvas || canvas.offsetParent === null) return;
-      const { ctx, w } = setupCanvas(canvas, 310);
-      const col = themeColors();
-      ctx.clearRect(0, 0, w, 310);
+
+    function drawFig2() {
+      const canvas = document.getElementById('f2-canvas');
+      if (!canvas) return;
+      const { ctx, w, h } = prepCanvas(canvas, 340);
+      const p = pal();
+      ctx.clearRect(0, 0, w, h);
+
       const rows = [
-        { name: 'sparse_vm.raw', sub: bStep >= 4 ? 'ino #401 (live_stats)' : '12 MiB sparse', chunks: ['A', '0', '0', 'A', '0'] },
-        { name: 'vm_img1.raw', sub: '4 MiB raw', chunks: ['A', 'B', 'C', 'D', 'E'] },
-        { name: 'vm_img2.raw', sub: '4 MiB raw', chunks: ['A', 'F', 'G', 'H', 'I'] },
+        { name: 'sparse_vm.raw', sub: f2Stage >= 4 ? 'ino #401 · live_stats ✓' : '12 MiB · 529 blocks', chunks: ['A', '0', '0', 'A', '0', '0'] },
+        { name: 'vm_img1.raw',   sub: '4 MiB · shared prefix', chunks: ['A', 'B', 'C', 'D', 'E', 'F'] },
+        { name: 'vm_img2.raw',   sub: '4 MiB · coalesced run', chunks: ['A', 'B', 'C', 'G', 'H', 'I'] },
       ];
-      const labelW = 168, gap = 8;
-      const cw = Math.max(64, Math.min(115, (w - labelW - 40 - gap * 4) / 5));
+      const labelW = 190;
+      const gap = 8;
+      const cw = Math.max(66, Math.min(118, (w - labelW - 32 - gap * 5) / 6));
+
+      // Animated scan beam during stages 1..2
+      if (f2Stage === 1 || f2Stage === 2) {
+        const bx = labelW + f1Phase * (cw * 6 + gap * 5);
+        const grad = ctx.createLinearGradient(bx - 30, 0, bx + 4, 0);
+        grad.addColorStop(0, 'transparent');
+        grad.addColorStop(1, p.cobalt);
+        ctx.save();
+        ctx.globalAlpha = 0.22;
+        ctx.fillStyle = grad;
+        ctx.fillRect(Math.max(labelW, bx - 30), 22, 34, h - 42);
+        ctx.restore();
+      }
+
       rows.forEach((row, r) => {
-        const y = 34 + r * 88;
-        ctx.fillStyle = col.fg; ctx.font = '600 12px ui-monospace, monospace'; ctx.fillText(row.name, 16, y + 24);
-        ctx.fillStyle = col.muted; ctx.font = '12px ui-monospace, monospace'; ctx.fillText(row.sub, 16, y + 44);
+        const y = 38 + r * 98;
+        ctx.fillStyle = p.ink;
+        ctx.font = '600 12.5px "IBM Plex Mono", monospace';
+        ctx.fillText(row.name, 14, y + 25);
+        ctx.fillStyle = f2Stage >= 4 && r === 0 ? p.emerald : p.muted;
+        ctx.font = '11.5px "IBM Plex Mono", monospace';
+        ctx.fillText(row.sub, 14, y + 44);
+
         row.chunks.forEach((ch, c) => {
           const x = labelW + c * (cw + gap);
-          const isZero = ch === '0', isShared = ch === 'A';
-          const isCloneTarget = isShared && !(r === 0 && c === 0) && bStep >= 3;
-          ctx.save(); roundRect(ctx, x, y, cw, 56, 6);
+          const isZero = ch === '0';
+          const isSharedA = ch === 'A';
+          const isCoalesced = r === 2 && c <= 2;
+          const isClone = (isSharedA && !(r === 0 && c === 0) && f2Stage >= 3) || (isCoalesced && f2Stage >= 3);
+
+          ctx.save();
+          rrect(ctx, x, y, cw, 56, 7);
           if (isZero) {
-            ctx.fillStyle = col.bg; ctx.fill(); ctx.setLineDash([4, 4]); ctx.strokeStyle = col.muted; ctx.lineWidth = 1.25; ctx.stroke();
-            ctx.fillStyle = col.muted; ctx.font = '12px ui-monospace, monospace'; ctx.fillText(bStep >= 1 ? 'SEEK_DATA' : 'HOLE 0', x + 8, y + 32);
+            ctx.fillStyle = p.bg;
+            ctx.fill();
+            ctx.setLineDash([4, 4]);
+            ctx.strokeStyle = p.ruleStrong;
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = p.muted;
+            ctx.font = '11px "IBM Plex Mono", monospace';
+            ctx.fillText(f2Stage >= 1 ? '0 B READ' : 'ZERO HOLE', x + 9, y + 32);
           } else {
-            const base = isCloneTarget ? col.success : (isShared ? col.c1 : col.c2);
-            ctx.fillStyle = base; ctx.globalAlpha = bStep >= 2 && isShared ? 0.25 : 0.14; ctx.fill(); ctx.globalAlpha = 1;
-            ctx.strokeStyle = base; ctx.lineWidth = isShared && bStep >= 2 ? 2.2 : 1.5; ctx.stroke();
-            ctx.fillStyle = col.fg; ctx.font = '600 12px ui-monospace, monospace'; ctx.fillText(isCloneTarget ? 'CLONE A' : `Chunk ${ch}`, x + 10, y + 26);
-            ctx.fillStyle = col.muted; ctx.font = '12px ui-monospace, monospace'; ctx.fillText(isCloneTarget ? '-> r0@0' : (isShared && bStep >= 2 ? 'fh128:9f3a' : '128 KiB'), x + 10, y + 44);
+            const col = isClone ? p.emerald : ((isSharedA || (r === 1 && c <= 2)) ? p.cobalt : p.violet);
+            ctx.fillStyle = col;
+            ctx.globalAlpha = f2Stage >= 2 ? 0.2 : 0.12;
+            ctx.fill();
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = isClone || (f2Stage >= 2 && isSharedA) ? 2 : 1.35;
+            ctx.stroke();
+            ctx.fillStyle = p.ink;
+            ctx.font = '600 12px "IBM Plex Mono", monospace';
+            ctx.fillText(isClone ? `CLONE ${ch}` : `Rec ${ch}`, x + 10, y + 25);
+            ctx.fillStyle = p.muted;
+            ctx.font = '11px "IBM Plex Mono", monospace';
+            ctx.fillText(isClone ? 'BRT ref' : (f2Stage >= 2 ? 'fh128 ✓' : '128 KiB'), x + 10, y + 43);
           }
           ctx.restore();
         });
+
+        // SEEK_DATA skip arc over holes in sparse_vm.raw
+        if (r === 0 && f2Stage >= 1) {
+          const sx = labelW + cw * 0.85;
+          const ex = labelW + 3 * (cw + gap) + cw * 0.15;
+          ctx.save();
+          ctx.strokeStyle = p.cobalt;
+          ctx.lineWidth = 1.8;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(sx, y);
+          ctx.quadraticCurveTo((sx + ex) / 2, y - 30, ex, y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = p.cobalt;
+          ctx.font = '600 11px "IBM Plex Mono", monospace';
+          ctx.fillText('SEEK_DATA leap', (sx + ex) / 2 - 48, y - 16);
+          ctx.restore();
+        }
+
+        // Coalesced copy_file_range bracket on vm_img2.raw chunks A,B,C
+        if (r === 2 && f2Stage >= 3) {
+          const bx1 = labelW;
+          const bx2 = labelW + 2 * (cw + gap) + cw;
+          const by = y + 64;
+          ctx.save();
+          ctx.strokeStyle = p.emerald;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(bx1, by - 4);
+          ctx.lineTo(bx1, by + 4);
+          ctx.lineTo(bx2, by + 4);
+          ctx.lineTo(bx2, by - 4);
+          ctx.stroke();
+          ctx.fillStyle = p.emerald;
+          ctx.font = '600 11px "IBM Plex Mono", monospace';
+          ctx.fillText('COALESCED: 1× copy_file_range(384 KiB)', bx1 + 8, by + 18);
+          ctx.restore();
+        }
       });
-      if (bStep >= 3) {
-        const ax = labelW + cw / 2;
-        ctx.save(); ctx.strokeStyle = col.success; ctx.lineWidth = 2; ctx.setLineDash([4, 3]);
-        ctx.beginPath(); ctx.moveTo(ax, 90); ctx.lineTo(ax, 122); ctx.moveTo(ax, 178); ctx.lineTo(ax, 210); ctx.stroke(); ctx.restore();
+    }
+
+    document.getElementById('f2-next').addEventListener('click', () => setF2Stage(f2Stage + 1));
+    document.getElementById('f2-prev').addEventListener('click', () => setF2Stage(f2Stage - 1));
+    document.getElementById('f2-reset').addEventListener('click', () => {
+      if (f2Timer) { clearInterval(f2Timer); f2Timer = null; document.getElementById('f2-play').textContent = 'Play Sweep'; }
+      setF2Stage(0);
+    });
+    document.getElementById('f2-play').addEventListener('click', () => {
+      const btn = document.getElementById('f2-play');
+      if (f2Timer) { clearInterval(f2Timer); f2Timer = null; btn.textContent = 'Play Sweep'; return; }
+      if (f2Stage === F2_STAGES.length - 1) setF2Stage(0);
+      btn.textContent = 'Pause';
+      f2Timer = setInterval(() => {
+        if (f2Stage < F2_STAGES.length - 1) setF2Stage(f2Stage + 1);
+        else { clearInterval(f2Timer); f2Timer = null; btn.textContent = 'Play Sweep'; }
+      }, 1900);
+    });
+
+    // ===================== FIGURE 3: INTERACTIVE 1->100B SCALING OBSERVATORY =====================
+    const SCALING_FILES = [
+      { s: 1, lbl: '1', tag: 'M', base: 0.684, opt: 0.982, rss: 2620 },
+      { s: 10, lbl: '10', tag: 'M', base: 1.000, opt: 1.209, rss: 2832 },
+      { s: 100, lbl: '100', tag: 'M', base: 1.714, opt: 1.757, rss: 4860 },
+      { s: 1e3, lbl: '1K', tag: 'M', base: 5.095, opt: 4.173, rss: 4828 },
+      { s: 1e4, lbl: '10K', tag: 'M', base: 38.833, opt: 16.564, rss: 10488 },
+      { s: 1e5, lbl: '100K', tag: 'M', base: 440.668, opt: 126.268, rss: 49368 },
+      { s: 1e6, lbl: '1M', tag: 'P', base: 4426.12, opt: 1227.58, rss: null },
+      { s: 1e7, lbl: '10M', tag: 'P', base: 44261.22, opt: 12243.4, rss: null },
+      { s: 1e8, lbl: '100M', tag: 'P', base: 442612.16, opt: 122400.9, rss: null },
+      { s: 1e9, lbl: '1B', tag: 'P', base: 4426121.6, opt: 1223975.8, rss: null },
+      { s: 1e10, lbl: '10B', tag: 'P', base: 44261216, opt: 12239725, rss: null },
+      { s: 1e11, lbl: '100B', tag: 'P', base: 442612162, opt: 122397221, rss: null },
+    ];
+
+    const SCALING_BYTES = [
+      { s: 1, lbl: '1 B', tag: 'N/A', base: null, opt: null, thr: null },
+      { s: 10, lbl: '10 B', tag: 'N/A', base: null, opt: null, thr: null },
+      { s: 100, lbl: '100 B', tag: 'N/A', base: null, opt: null, thr: null },
+      { s: 1e3, lbl: '1 KB', tag: 'N/A', base: null, opt: null, thr: null },
+      { s: 1e4, lbl: '10 KB', tag: 'N/A', base: null, opt: null, thr: null },
+      { s: 1e5, lbl: '100 KB', tag: 'N/A', base: null, opt: null, thr: null },
+      { s: 1e6, lbl: '1 MB', tag: 'M', base: 1.653, opt: 1.808, thr: 527.5 },
+      { s: 1e7, lbl: '10 MB', tag: 'M', base: 1.738, opt: 2.127, thr: 4483.7 },
+      { s: 1e8, lbl: '100 MB', tag: 'M', base: 5.320, opt: 4.688, thr: 20342.9 },
+      { s: 1e9, lbl: '1 GB', tag: 'M', base: 25.253, opt: 24.983, thr: 38172.9 },
+      { s: 1e10, lbl: '10 GB', tag: 'P', base: 233.24, opt: 227.58, thr: 41905.1 },
+      { s: 1e11, lbl: '100 GB', tag: 'P', base: 2312.42, opt: 2253.99, thr: 42310.0 },
+    ];
+
+    const SHANI_DATA = [
+      { name: 'manifest_verify (512 MiB)', baseMs: 1530.73, optMs: 33.30, baseInsns: 35.05, optInsns: 1.42, thr: 15373.1 },
+      { name: 'manifest_write (512 MiB)',  baseMs: 1470.72, optMs: 46.08, baseInsns: 35.41, optInsns: 1.80, thr: 11111.4 },
+      { name: 'run_128m (end-to-end)',     baseMs: 93.81,   optMs: 55.66, baseInsns: null,  optInsns: null, thr: 2299.7 },
+      { name: 'files_100k_scan',           baseMs: 440.67,  optMs: 126.27,baseInsns: null,  optInsns: null, thr: null },
+    ];
+
+    let f3Mode = 'files';
+    let f3Points = [];
+
+    function fmtMs(v) {
+      if (v === null || v === undefined) return '—';
+      if (v < 1000) return v.toFixed(v < 10 ? 3 : 1) + ' ms';
+      if (v < 60000) return (v / 1000).toFixed(2) + ' s';
+      return (v / 60000).toFixed(1) + ' min';
+    }
+
+    function renderF3Table() {
+      const thead = document.getElementById('f3-thead');
+      const tbody = document.getElementById('f3-tbody');
+      if (f3Mode === 'files') {
+        thead.innerHTML = '<tr><th>Scale (Files)</th><th>Class</th><th class="num">Baseline (fea6c6e)</th><th class="num">Optimized (1bbd783)</th><th class="num">Speedup</th><th class="num">Peak RSS</th></tr>';
+        tbody.innerHTML = SCALING_FILES.map(r => {
+          const sp = r.base / r.opt;
+          return `<tr>
+            <td class="mono">${r.lbl}</td>
+            <td><span class="tag ${r.tag === 'M' ? 'tag-m' : 'tag-p'}">${r.tag}</span></td>
+            <td class="num">${fmtMs(r.base)}</td>
+            <td class="num ${sp >= 1.1 ? 'tag-ok' : ''}">${fmtMs(r.opt)}</td>
+            <td class="num ${sp >= 1.1 ? 'tag-ok' : ''}">${sp.toFixed(2)}×</td>
+            <td class="num">${r.rss ? r.rss.toLocaleString() + ' KiB' : '—'}</td>
+          </tr>`;
+        }).join('');
+      } else if (f3Mode === 'bytes') {
+        thead.innerHTML = '<tr><th>Scale (Bytes)</th><th>Class</th><th class="num">Baseline</th><th class="num">Optimized</th><th class="num">Throughput</th><th>Regime</th></tr>';
+        tbody.innerHTML = SCALING_BYTES.map(r => {
+          const regime = r.tag === 'N/A' ? 'Below 128 KiB ZFS recordsize' : (r.s === 1e7 ? 'L3 cache resident (64 MiB)' : (r.s === 1e9 ? 'DRAM bandwidth saturated' : (r.tag === 'P' ? 'OLS linear O(B) projection' : 'Multi-core streaming')));
+          return `<tr>
+            <td class="mono">${r.lbl}</td>
+            <td><span class="tag ${r.tag === 'M' ? 'tag-m' : (r.tag === 'P' ? 'tag-p' : 'tag-na')}">${r.tag}</span></td>
+            <td class="num">${fmtMs(r.base)}</td>
+            <td class="num">${fmtMs(r.opt)}</td>
+            <td class="num tag-ok">${r.thr ? r.thr.toLocaleString() + ' MiB/s' : '—'}</td>
+            <td style="color:var(--ink-muted);">${regime}</td>
+          </tr>`;
+        }).join('');
+      } else {
+        thead.innerHTML = '<tr><th>Workload</th><th class="num">Baseline</th><th class="num">Optimized</th><th class="num">Speedup</th><th class="num">Instructions (perf stat)</th><th class="num">Throughput</th></tr>';
+        tbody.innerHTML = SHANI_DATA.map(r => `<tr>
+          <td class="mono">${r.name}</td>
+          <td class="num">${r.baseMs.toFixed(2)} ms</td>
+          <td class="num tag-ok">${r.optMs.toFixed(2)} ms</td>
+          <td class="num tag-ok">${(r.baseMs / r.optMs).toFixed(2)}×</td>
+          <td class="num">${r.baseInsns ? `${r.baseInsns}B → ${r.optInsns}B (-${((1 - r.optInsns/r.baseInsns)*100).toFixed(1)}%)` : '—'}</td>
+          <td class="num">${r.thr ? r.thr.toLocaleString() + ' MiB/s' : '—'}</td>
+        </tr>`).join('');
       }
     }
-    document.getElementById('b-next').addEventListener('click', () => setBlockStep(bStep + 1));
-    document.getElementById('b-prev').addEventListener('click', () => setBlockStep(bStep - 1));
-    document.getElementById('b-reset').addEventListener('click', () => {
-      if (bTimer) { clearInterval(bTimer); bTimer = null; document.getElementById('b-play').textContent = 'Play'; }
-      setBlockStep(0);
-    });
-    document.getElementById('b-play').addEventListener('click', () => {
-      const btn = document.getElementById('b-play');
-      if (bTimer) { clearInterval(bTimer); bTimer = null; btn.textContent = 'Play'; return; }
-      if (bStep === BLOCK_STEPS.length - 1) setBlockStep(0);
-      btn.textContent = 'Pause';
-      bTimer = setInterval(() => {
-        if (bStep < BLOCK_STEPS.length - 1) setBlockStep(bStep + 1);
-        else { clearInterval(bTimer); bTimer = null; btn.textContent = 'Play'; }
-      }, 1700);
-    });
 
-    function renderBars(elId, rows) {
-      document.getElementById(elId).innerHTML = rows.map(d => `
-        <div class="bar-row">
-          <div class="bar-meta"><span class="text-muted">${d.label}</span><span class="mono">${d.text}</span></div>
-          <div class="bar-track"><div class="bar-fill" style="width:${Math.max(1.5, d.val / d.max * 100).toFixed(1)}%;background:${d.color};"></div></div>
-        </div>
-      `).join('');
+    function drawFig3() {
+      const canvas = document.getElementById('f3-canvas');
+      if (!canvas) return;
+      const { ctx, w, h } = prepCanvas(canvas, 360);
+      const p = pal();
+      ctx.clearRect(0, 0, w, h);
+      f3Points = [];
+
+      if (f3Mode === 'shani') {
+        const ml = 215, mr = 36, mt = 36, mb = 36;
+        const pw = w - ml - mr;
+        const rowH = (h - mt - mb) / SHANI_DATA.length;
+        ctx.fillStyle = p.muted;
+        ctx.font = '600 11px "IBM Plex Mono", monospace';
+        ctx.fillText('MEDIAN LATENCY COMPARISON (LOG SCALE · LOWER IS FASTER)', ml, 20);
+
+        SHANI_DATA.forEach((d, i) => {
+          const y = mt + i * rowH;
+          ctx.fillStyle = p.ink;
+          ctx.font = '500 12px "IBM Plex Mono", monospace';
+          ctx.fillText(d.name, 14, y + rowH * 0.48);
+
+          const maxLog = Math.log10(2000);
+          const bw = (Math.log10(Math.max(1, d.baseMs)) / maxLog) * pw;
+          const ow = (Math.log10(Math.max(1, d.optMs)) / maxLog) * pw;
+
+          rrect(ctx, ml, y + 10, bw, 16, 4);
+          ctx.fillStyle = p.amber;
+          ctx.globalAlpha = 0.85;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = p.muted;
+          ctx.font = '11px "IBM Plex Mono", monospace';
+          ctx.fillText(`${d.baseMs.toFixed(1)} ms`, ml + bw + 6, y + 22);
+
+          rrect(ctx, ml, y + 31, ow, 16, 4);
+          ctx.fillStyle = p.emerald;
+          ctx.fill();
+          ctx.fillStyle = p.emerald;
+          ctx.font = '600 11px "IBM Plex Mono", monospace';
+          ctx.fillText(`${d.optMs.toFixed(1)} ms (${(d.baseMs / d.optMs).toFixed(2)}×)`, ml + ow + 6, y + 43);
+        });
+        return;
+      }
+
+      const rows = f3Mode === 'files' ? SCALING_FILES : SCALING_BYTES;
+      const ml = 76, mr = 30, mt = 38, mb = 50;
+      const pw = w - ml - mr, ph = h - mt - mb;
+      const vals = rows.flatMap(r => [r.base, r.opt]).filter(v => v && v > 0);
+      const yMinP = Math.floor(Math.log10(Math.min(...vals)));
+      const yMaxP = Math.ceil(Math.log10(Math.max(...vals)));
+
+      const xOf = s => ml + (Math.log10(s) / 11) * pw;
+      const yOf = v => mt + ph * (1 - (Math.log10(v) - yMinP) / Math.max(1, yMaxP - yMinP));
+
+      // Grid X
+      for (let i = 0; i <= 11; i++) {
+        const s = 10 ** i;
+        const x = xOf(s);
+        ctx.strokeStyle = p.rule;
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(x, mt); ctx.lineTo(x, mt + ph); ctx.stroke();
+        ctx.fillStyle = p.muted;
+        ctx.font = '11px "IBM Plex Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(rows[i].lbl, x, mt + ph + 20);
+      }
+
+      // Grid Y
+      ctx.textAlign = 'right';
+      for (let e = yMinP; e <= yMaxP; e++) {
+        const val = 10 ** e;
+        const y = yOf(val);
+        ctx.strokeStyle = p.rule;
+        ctx.beginPath(); ctx.moveTo(ml, y); ctx.lineTo(ml + pw, y); ctx.stroke();
+        ctx.fillStyle = p.muted;
+        ctx.fillText(e < 3 ? `${val} ms` : (e < 6 ? `${val / 1000} s` : `10^${e} ms`), ml - 8, y + 4);
+      }
+      ctx.textAlign = 'left';
+
+      // Annotation callout
+      if (f3Mode === 'files') {
+        const cx = xOf(200);
+        ctx.save();
+        ctx.strokeStyle = p.cobalt;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(cx, mt); ctx.lineTo(cx, mt + ph); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = p.cobalt;
+        ctx.font = '600 11px "IBM Plex Mono", monospace';
+        ctx.fillText('Parallel crossover (N ≈ 200)', cx + 6, mt + 16);
+        ctx.restore();
+      } else {
+        const cx = xOf(1e9);
+        ctx.save();
+        ctx.strokeStyle = p.emerald;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(cx, mt); ctx.lineTo(cx, mt + ph); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = p.emerald;
+        ctx.font = '600 11px "IBM Plex Mono", monospace';
+        ctx.fillText('38.2 GiB/s DRAM ceiling', cx - 155, mt + 16);
+        ctx.restore();
+      }
+
+      function drawSeries(key, color) {
+        const valid = rows.filter(r => r[key] !== null);
+        for (let i = 0; i < valid.length - 1; i++) {
+          const a = valid[i], b = valid[i + 1];
+          const isProj = a.tag === 'P' || b.tag === 'P';
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2.5;
+          if (isProj) { ctx.setLineDash([6, 4]); ctx.globalAlpha = 0.72; }
+          ctx.beginPath();
+          ctx.moveTo(xOf(a.s), yOf(a[key]));
+          ctx.lineTo(xOf(b.s), yOf(b[key]));
+          ctx.stroke();
+          ctx.restore();
+        }
+        valid.forEach(r => {
+          const x = xOf(r.s), y = yOf(r[key]);
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(x, y, r.tag === 'M' ? 4.5 : 3.4, 0, Math.PI * 2);
+          ctx.fillStyle = r.tag === 'M' ? color : p.surface;
+          ctx.fill();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.restore();
+          if (key === 'opt') f3Points.push({ x, y, r });
+        });
+      }
+
+      drawSeries('base', p.amber);
+      drawSeries('opt', p.emerald);
+
+      // Legend
+      ctx.font = '500 11.5px "IBM Plex Mono", monospace';
+      ctx.fillStyle = p.amber; ctx.fillRect(ml, 14, 14, 3);
+      ctx.fillStyle = p.ink; ctx.fillText('Baseline (fea6c6e)', ml + 20, 19);
+      ctx.fillStyle = p.emerald; ctx.fillRect(ml + 175, 14, 14, 3);
+      ctx.fillStyle = p.ink; ctx.fillText('Optimized (1bbd783)', ml + 195, 19);
+      ctx.fillStyle = p.muted; ctx.fillText('solid = Measured [M]   dashed = Projected [P]', ml + 365, 19);
     }
 
-    renderBars('perf-bars', [
-      { label: 'manifest verify 512 MiB — Baseline (scalar SHA-256)', val: 1530.7, max: 1600, color: 'var(--warning)', text: '1,530.7 ms (334 MiB/s)' },
-      { label: 'manifest verify 512 MiB — Optimized (SHA-NI + parallel)', val: 33.3, max: 1600, color: 'var(--success)', text: '33.3 ms (15,373 MiB/s · 45.96x)' },
-      { label: 'manifest write 512 MiB — Baseline (scalar SHA-256)', val: 1470.7, max: 1600, color: 'var(--warning)', text: '1,470.7 ms (348 MiB/s)' },
-      { label: 'manifest write 512 MiB — Optimized (SHA-NI + parallel)', val: 46.1, max: 1600, color: 'var(--success)', text: '46.1 ms (11,111 MiB/s · 31.92x)' },
-      { label: '100,000-file scan — Baseline (canonicalize + single-thread)', val: 440.7, max: 1600, color: 'var(--warning)', text: '440.7 ms' },
-      { label: '100,000-file scan — Optimized (d_type + parallel walk)', val: 126.3, max: 1600, color: 'var(--success)', text: '126.3 ms (3.49x)' },
-      { label: 'end-to-end run 128 MiB — Baseline', val: 93.8, max: 1600, color: 'var(--warning)', text: '93.8 ms (1,365 MiB/s)' },
-      { label: 'end-to-end run 128 MiB — Optimized (coalesced cloning)', val: 55.7, max: 1600, color: 'var(--success)', text: '55.7 ms (2,300 MiB/s · 1.69x)' },
-    ]);
+    // Hover crosshair & tooltip for Figure 3
+    const f3Canvas = document.getElementById('f3-canvas');
+    const f3Tip = document.getElementById('f3-tooltip');
+    f3Canvas.addEventListener('mousemove', e => {
+      if (f3Mode === 'shani' || !f3Points.length) { f3Tip.classList.remove('visible'); return; }
+      const rect = f3Canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      let nearest = null, bestD = 32;
+      for (const pt of f3Points) {
+        const d = Math.abs(pt.x - mx);
+        if (d < bestD) { bestD = d; nearest = pt; }
+      }
+      if (!nearest) { f3Tip.classList.remove('visible'); return; }
+      const r = nearest.r;
+      const sp = (r.base / r.opt).toFixed(2);
+      f3Tip.innerHTML = `
+        <div class="tt-title">${r.lbl} <span class="tag ${r.tag === 'M' ? 'tag-m' : 'tag-p'}">${r.tag}</span></div>
+        <div class="tt-row"><span style="color:var(--amber)">Baseline:</span><span>${fmtMs(r.base)}</span></div>
+        <div class="tt-row"><span style="color:var(--emerald)">Optimized:</span><span>${fmtMs(r.opt)}</span></div>
+        <div class="tt-row"><span>Speedup:</span><span style="color:var(--emerald);font-weight:600">${sp}×</span></div>
+        ${r.thr ? `<div class="tt-row"><span>Throughput:</span><span>${r.thr.toLocaleString()} MiB/s</span></div>` : ''}
+        ${r.rss ? `<div class="tt-row"><span>Peak RSS:</span><span>${r.rss.toLocaleString()} KiB</span></div>` : ''}
+      `;
+      const tx = Math.min(rect.width - 230, Math.max(12, nearest.x + 14));
+      const ty = Math.max(12, nearest.y - 45);
+      f3Tip.style.left = tx + 'px';
+      f3Tip.style.top = ty + 'px';
+      f3Tip.classList.add('visible');
+    });
+    f3Canvas.addEventListener('mouseleave', () => f3Tip.classList.remove('visible'));
 
-    renderBars('vm-bars', [
-      { label: 'testpool allocated (before)', val: 49315840, max: 50000000, color: 'var(--warning)', text: '47.03 MiB (49,315,840 B)' },
-      { label: 'testpool allocated (after TXG free)', val: 18829312, max: 50000000, color: 'var(--success)', text: '17.96 MiB (18,829,312 B · -61.8%)' },
-      { label: 'testpool bclonesaved', val: 30670848, max: 50000000, color: 'var(--primary)', text: '29.25 MiB (30,670,848 B · 3.25x)' },
-    ]);
+    document.querySelectorAll('[data-chart]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        f3Mode = btn.dataset.chart;
+        document.querySelectorAll('[data-chart]').forEach(b => b.classList.toggle('btn-active', b === btn));
+        document.getElementById('f3-formula').textContent =
+          f3Mode === 'files' ? 'T(N) = Θ(N) parallel walk · crossover N ≈ 200' :
+          f3Mode === 'bytes' ? 'T(B) = Θ(B / R) · DRAM ceiling 38.2 GiB/s' :
+          'x86_64 SHA-NI multi-block XMM · 24.7× fewer instructions';
+        f3Tip.classList.remove('visible');
+        renderF3Table();
+        drawFig3();
+      });
+    });
 
-    updateWholeUI();
-    setBlockStep(0);
-    window.addEventListener('resize', () => { drawWhole(); drawBlock(); });
+    // Copy CLI button
+    document.getElementById('copy-cli').addEventListener('click', async () => {
+      const btn = document.getElementById('copy-cli');
+      try {
+        await navigator.clipboard.writeText(document.getElementById('cli-code').textContent);
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.textContent = 'Copy Commands'; }, 1600);
+      } catch {
+        btn.textContent = 'Select & Copy';
+      }
+    });
+
+    // Smooth 60fps ambient signal loop for Figures 1 & 2
+    let lastTs = 0;
+    function frame(ts) {
+      const dt = Math.min(0.05, (ts - lastTs) / 1000 || 0.016);
+      lastTs = ts;
+      f1Phase = (f1Phase + dt * 0.55) % 1;
+      if (f1StepT < 1) f1StepT = Math.min(1, f1StepT + dt * 2.2);
+      drawFig1();
+      drawFig2();
+      requestAnimationFrame(frame);
+    }
+
+    updateF1UI();
+    setF2Stage(0);
+    renderF3Table();
+    drawFig3();
+    requestAnimationFrame(frame);
+    window.addEventListener('resize', () => { drawFig1(); drawFig2(); drawFig3(); });
   </script>
 </body>
 </html>

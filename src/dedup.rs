@@ -15,7 +15,9 @@
 //! 5. Skips renaming hardlinked files (nlink > 1) by default to preserve hardlink topology.
 //! 6. Skips all-zero chunks in block-level mode so sparse files remain sparse.
 
-use crate::hash::{fast_hash128, fast_hash128_nonzero, is_all_zero, FastHash, FastHasher, Sha256};
+use crate::hash::{
+    fast_hash128, fast_hash128_nonzero, is_all_zero, FastBuildHasher, FastHash, FastHasher, Sha256,
+};
 use crate::scanner::{FileEntry, TEMP_FILE_PREFIX};
 use crate::sys::{
     atomic_rename, copy_range_exact, data_extents, fadvise_sequential, fstat_file, fsync_dir,
@@ -137,7 +139,8 @@ fn default_threads(requested: usize) -> usize {
 }
 
 /// Parallel map over `items` using a bounded `std::thread::scope` worker pool
-/// where each worker gets a reusable state value initialized once (e.g. a scratch buffer).
+/// where each worker gets a reusable state value initialized once (e.g. a scratch buffer)
+/// and collects results in a thread-local Vec (eliminating per-item mutex allocations).
 fn par_map_with<T, S, R, Init, F>(items: &[T], threads: usize, init: Init, f: F) -> Vec<R>
 where
     T: Sync,
@@ -156,29 +159,36 @@ where
     }
 
     let next_idx = AtomicUsize::new(0);
-    let results: Vec<std::sync::Mutex<Option<R>>> =
-        (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+    let mut shards: Vec<Vec<(usize, R)>> = Vec::with_capacity(workers);
 
     std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
-            s.spawn(|| {
+            handles.push(s.spawn(|| {
                 let mut st = init();
+                let mut local = Vec::new();
                 loop {
                     let i = next_idx.fetch_add(1, Ordering::Relaxed);
                     if i >= n {
                         break;
                     }
-                    let val = f(&mut st, &items[i]);
-                    *results[i].lock().unwrap() = Some(val);
+                    local.push((i, f(&mut st, &items[i])));
                 }
-            });
+                local
+            }));
+        }
+        for h in handles {
+            shards.push(h.join().unwrap());
         }
     });
 
-    results
-        .into_iter()
-        .map(|m| m.into_inner().unwrap().unwrap())
-        .collect()
+    let mut ordered: Vec<Option<R>> = (0..n).map(|_| None).collect();
+    for shard in shards {
+        for (i, val) in shard {
+            ordered[i] = Some(val);
+        }
+    }
+    ordered.into_iter().map(|o| o.unwrap()).collect()
 }
 
 fn par_map<T, R, F>(items: &[T], threads: usize, f: F) -> Vec<R>
@@ -229,8 +239,9 @@ fn run_whole_file_phase(
     report: &mut DedupReport,
     deduped_indices: &mut HashSet<usize>,
 ) {
-    // 1. Group by exact file size.
-    let mut by_size: HashMap<u64, Vec<usize>> = HashMap::new();
+    // 1. Group by exact file size using FastBuildHasher.
+    let mut by_size: HashMap<u64, Vec<usize>, FastBuildHasher> =
+        HashMap::with_capacity_and_hasher(entries.len(), FastBuildHasher);
     for (idx, e) in entries.iter().enumerate() {
         if e.stat.size == 0 {
             continue;
@@ -258,7 +269,8 @@ fn run_whole_file_phase(
         (idx, size, sample_fast_hash(&entries[idx].path, size))
     });
 
-    let mut by_sample: HashMap<(u64, FastHash), Vec<usize>> = HashMap::new();
+    let mut by_sample: HashMap<(u64, FastHash), Vec<usize>, FastBuildHasher> =
+        HashMap::with_capacity_and_hasher(sample_candidates.len(), FastBuildHasher);
     for (idx, size, res) in sample_results {
         match res {
             Ok(h) => by_sample.entry((size, h)).or_default().push(idx),
@@ -291,7 +303,8 @@ fn run_whole_file_phase(
         |buf, &(idx, size)| (idx, size, full_file_fast_hash_buf(&entries[idx].path, buf)),
     );
 
-    let mut by_full: HashMap<(u64, FastHash), Vec<usize>> = HashMap::new();
+    let mut by_full: HashMap<(u64, FastHash), Vec<usize>, FastBuildHasher> =
+        HashMap::with_capacity_and_hasher(full_candidates.len(), FastBuildHasher);
     for (idx, size, res) in full_results {
         match res {
             Ok(h) => by_full.entry((size, h)).or_default().push(idx),
@@ -520,7 +533,7 @@ fn scan_file_blocks(
     let mut active_ranges: Vec<(u64, u64)> = Vec::new();
     for (ds, de) in extents {
         let aligned_start = (ds / chunk_size) * chunk_size;
-        let aligned_end = ((de + chunk_size - 1) / chunk_size) * chunk_size;
+        let aligned_end = de.div_ceil(chunk_size) * chunk_size;
         let end = aligned_end.min(full_chunk_end);
         if end <= aligned_start {
             continue;
@@ -610,7 +623,10 @@ fn run_block_phase(
     );
 
     // 2. Merge chunk hashes deterministically in sorted file order.
-    let mut index: HashMap<(u64, FastHash), ChunkLoc> = HashMap::new();
+    // Pre-size index and use FastBuildHasher (FastHash is already uniformly mixed 128-bit).
+    let total_hashed_chunks: usize = scans.iter().map(|s| s.chunks.len()).sum();
+    let mut index: HashMap<FastHash, ChunkLoc, FastBuildHasher> =
+        HashMap::with_capacity_and_hasher(total_hashed_chunks, FastBuildHasher);
     let mut live_stats: Vec<FileStat> = entries.iter().map(|e| e.stat.clone()).collect();
 
     for scan in scans {
@@ -627,8 +643,7 @@ fn run_block_phase(
 
         for (offset, hash) in scan.chunks {
             report.block_chunks_hashed += 1;
-            let key = (chunk_size, hash);
-            if let Some(canon_loc) = index.get(&key).copied() {
+            if let Some(canon_loc) = index.get(&hash).copied() {
                 if canon_loc.file_idx == file_idx && canon_loc.offset == offset {
                     continue;
                 }
@@ -639,7 +654,7 @@ fn run_block_phase(
                     src_offset: canon_loc.offset,
                 });
             } else {
-                index.insert(key, ChunkLoc { file_idx, offset });
+                index.insert(hash, ChunkLoc { file_idx, offset });
             }
         }
 
@@ -747,16 +762,28 @@ fn clone_blocks_atomic(
         )));
     }
 
-    // Open canonical source files once and verify every single chunk byte-for-byte.
-    let mut src_files: HashMap<usize, (File, FileStat)> = HashMap::new();
-    let mut verified_by_offset: HashMap<u64, ChunkMatch> = HashMap::new();
+    // Open canonical source files once and verify every single chunk byte-for-byte
+    // using a reusable pair of scratch buffers (avoids per-chunk heap allocations).
+    let mut src_files: HashMap<usize, (File, FileStat), FastBuildHasher> =
+        HashMap::with_hasher(FastBuildHasher);
+    let mut verified_list: Vec<ChunkMatch> = Vec::with_capacity(matches.len());
     let mut mismatches: u64 = 0;
     let mut warnings = Vec::new();
+    let mut verify_buf_a = vec![0u8; IO_BUF_SIZE];
+    let mut verify_buf_b = vec![0u8; IO_BUF_SIZE];
 
     for &m in matches {
         if m.src_file_idx == tgt_idx {
-            if verify_equal_range(&tgt_file, m.src_offset, &tgt_file, m.offset, m.len)? {
-                verified_by_offset.insert(m.offset, m);
+            if verify_equal_range_bufs(
+                &tgt_file,
+                m.src_offset,
+                &tgt_file,
+                m.offset,
+                m.len,
+                &mut verify_buf_a,
+                &mut verify_buf_b,
+            )? {
+                verified_list.push(m);
             } else {
                 mismatches += 1;
                 warnings.push(format!(
@@ -769,7 +796,7 @@ fn clone_blocks_atomic(
             continue;
         }
 
-        if !src_files.contains_key(&m.src_file_idx) {
+        if let std::collections::hash_map::Entry::Vacant(vac) = src_files.entry(m.src_file_idx) {
             let src_entry = &entries[m.src_file_idx];
             let sf = match File::open(&src_entry.path) {
                 Ok(f) => f,
@@ -790,14 +817,22 @@ fn clone_blocks_atomic(
                 ));
                 continue;
             }
-            src_files.insert(m.src_file_idx, (sf, ss));
+            vac.insert((sf, ss));
         }
 
         let Some((sf, _)) = src_files.get(&m.src_file_idx) else {
             continue;
         };
-        if verify_equal_range(sf, m.src_offset, &tgt_file, m.offset, m.len)? {
-            verified_by_offset.insert(m.offset, m);
+        if verify_equal_range_bufs(
+            sf,
+            m.src_offset,
+            &tgt_file,
+            m.offset,
+            m.len,
+            &mut verify_buf_a,
+            &mut verify_buf_b,
+        )? {
+            verified_list.push(m);
         } else {
             mismatches += 1;
             warnings.push(format!(
@@ -810,11 +845,31 @@ fn clone_blocks_atomic(
         }
     }
 
-    if verified_by_offset.is_empty() {
+    if verified_list.is_empty() {
         return Ok(BlockOutcome::NoVerifiedMatches {
             mismatches,
             warnings,
         });
+    }
+
+    let chunks = verified_list.len() as u64;
+    let bytes: u64 = verified_list.iter().map(|m| m.len).sum();
+
+    // Sort and coalesce contiguous verified runs from the same canonical source
+    // into a single large `copy_file_range(2)` syscall.
+    verified_list.sort_by_key(|m| m.offset);
+    let mut coalesced: Vec<ChunkMatch> = Vec::with_capacity(verified_list.len());
+    for m in verified_list {
+        if let Some(last) = coalesced.last_mut() {
+            if last.src_file_idx == m.src_file_idx
+                && last.offset + last.len == m.offset
+                && last.src_offset + last.len == m.src_offset
+            {
+                last.len += m.len;
+                continue;
+            }
+        }
+        coalesced.push(m);
     }
 
     let parent = tgt.path.parent().ok_or_else(|| {
@@ -823,16 +878,12 @@ fn clone_blocks_atomic(
     let (mut tmp_guard, tmp_file) = TempFileGuard::new(parent)?;
     let size = tgt_stat_now.size;
 
-    let mut match_list: Vec<ChunkMatch> = verified_by_offset.values().copied().collect();
-    match_list.sort_by_key(|m| m.offset);
-
-    // Rebuild the file into `tmp_file`, coalescing contiguous clone calls.
+    // Rebuild the file into `tmp_file`, reusing `verify_buf_a` as our zero-check buffer.
     let mut cursor: u64 = 0;
-    let mut zero_check_buf = vec![0u8; IO_BUF_SIZE];
 
-    for m in &match_list {
+    for m in &coalesced {
         if m.offset > cursor {
-            copy_preserving_holes(&tgt_file, &tmp_file, cursor, m.offset - cursor, &mut zero_check_buf)?;
+            copy_preserving_holes(&tgt_file, &tmp_file, cursor, m.offset - cursor, &mut verify_buf_a)?;
         }
         let src_ref = if m.src_file_idx == tgt_idx {
             &tgt_file
@@ -844,7 +895,7 @@ fn clone_blocks_atomic(
     }
 
     if cursor < size {
-        copy_preserving_holes(&tgt_file, &tmp_file, cursor, size - cursor, &mut zero_check_buf)?;
+        copy_preserving_holes(&tgt_file, &tmp_file, cursor, size - cursor, &mut verify_buf_a)?;
     }
 
     tmp_file.set_len(size)?;
@@ -876,8 +927,6 @@ fn clone_blocks_atomic(
     let _ = fsync_dir(parent);
     let new_stat = fstat_file(&tmp_file)?;
 
-    let chunks = match_list.len() as u64;
-    let bytes: u64 = match_list.iter().map(|m| m.len).sum();
     let action = if verbose {
         Some(format!(
             "clone-blocks {} ({chunks} chunks, {bytes} bytes)",
@@ -962,13 +1011,12 @@ fn full_file_fast_hash_buf(path: &Path, buf: &mut [u8]) -> io::Result<FastHash> 
     Ok(h.finalize())
 }
 
-pub fn full_file_sha256(path: &Path) -> io::Result<crate::hash::Digest> {
+fn full_file_sha256_buf(path: &Path, buf: &mut [u8]) -> io::Result<crate::hash::Digest> {
     let mut f = File::open(path)?;
     fadvise_sequential(&f);
     let mut h = Sha256::new();
-    let mut buf = vec![0u8; IO_BUF_SIZE];
     loop {
-        let n = f.read(&mut buf)?;
+        let n = f.read(buf)?;
         if n == 0 {
             break;
         }
@@ -977,21 +1025,20 @@ pub fn full_file_sha256(path: &Path) -> io::Result<crate::hash::Digest> {
     Ok(h.finalize())
 }
 
-/// Mandatory byte-for-byte comparison of two file ranges using `pread`.
+/// Mandatory byte-for-byte comparison of two file ranges using `pread` and caller-provided buffers.
 /// Safe even when `a` and `b` refer to the same file descriptor (self-chunk dedup).
-fn verify_equal_range(
+fn verify_equal_range_bufs(
     a: &File,
     mut a_off: u64,
     b: &File,
     mut b_off: u64,
     mut remaining: u64,
+    buf_a: &mut [u8],
+    buf_b: &mut [u8],
 ) -> io::Result<bool> {
-    let buf_len = IO_BUF_SIZE.min(remaining.max(1) as usize);
-    let mut buf_a = vec![0u8; buf_len];
-    let mut buf_b = vec![0u8; buf_len];
-
+    let cap = buf_a.len().min(buf_b.len()).max(1) as u64;
     while remaining > 0 {
-        let n = remaining.min(buf_len as u64) as usize;
+        let n = remaining.min(cap) as usize;
         a.read_exact_at(&mut buf_a[..n], a_off)?;
         b.read_exact_at(&mut buf_b[..n], b_off)?;
         if buf_a[..n] != buf_b[..n] {
@@ -1004,62 +1051,88 @@ fn verify_equal_range(
     Ok(true)
 }
 
-/// Writes a SHA-256 manifest (`<sha256>  <size>  <path>`) for integrity verification.
-pub fn write_manifest(entries: &[FileEntry], manifest_path: &Path) -> io::Result<()> {
+fn verify_equal_range(
+    a: &File,
+    a_off: u64,
+    b: &File,
+    b_off: u64,
+    remaining: u64,
+) -> io::Result<bool> {
+    let buf_len = IO_BUF_SIZE.min(remaining.max(1) as usize);
+    let mut buf_a = vec![0u8; buf_len];
+    let mut buf_b = vec![0u8; buf_len];
+    verify_equal_range_bufs(a, a_off, b, b_off, remaining, &mut buf_a, &mut buf_b)
+}
+
+/// Writes a SHA-256 manifest (`<sha256>  <size>  <path>`) in parallel using SHA-NI + reusable buffers.
+pub fn write_manifest(
+    entries: &[FileEntry],
+    manifest_path: &Path,
+    threads: usize,
+) -> io::Result<()> {
+    let t = default_threads(threads);
+    let results = par_map_with(
+        entries,
+        t,
+        || vec![0u8; IO_BUF_SIZE],
+        |buf, e| full_file_sha256_buf(&e.path, buf),
+    );
     let mut out = std::io::BufWriter::new(File::create(manifest_path)?);
-    for e in entries {
-        let d = full_file_sha256(&e.path)?;
+    for (e, res) in entries.iter().zip(results) {
+        let d = res?;
         writeln!(out, "{}  {}  {}", d, e.stat.size, e.path.display())?;
     }
     out.flush()
 }
 
-/// Verifies every line in a manifest written by `write_manifest`.
-pub fn verify_manifest(manifest_path: &Path) -> io::Result<(u64, Vec<String>)> {
+/// Verifies every line in a manifest written by `write_manifest` in parallel.
+pub fn verify_manifest(manifest_path: &Path, threads: usize) -> io::Result<(u64, Vec<String>)> {
     let content = std::fs::read_to_string(manifest_path)?;
-    let mut verified = 0u64;
-    let mut mismatches = Vec::new();
+    let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
+    let t = default_threads(threads);
 
-    for line in content.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        let mut parts = line.splitn(3, "  ");
-        let (Some(expected_hash), Some(expected_size), Some(path_str)) =
-            (parts.next(), parts.next(), parts.next())
-        else {
-            mismatches.push(format!("malformed manifest line: {line}"));
-            continue;
-        };
-        let path = Path::new(path_str);
-        let expected_size = expected_size.parse::<u64>().unwrap_or(u64::MAX);
-        match lstat_path(path) {
-            Ok(st) if st.size != expected_size => {
-                mismatches.push(format!(
-                    "SIZE MISMATCH {path_str}: expected {expected_size}, got {}",
-                    st.size
-                ));
-                continue;
+    let results = par_map_with(
+        &lines,
+        t,
+        || vec![0u8; IO_BUF_SIZE],
+        |buf, &line| {
+            let mut parts = line.splitn(3, "  ");
+            let (Some(expected_hash), Some(expected_size), Some(path_str)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                return Err(format!("malformed manifest line: {line}"));
+            };
+            let path = Path::new(path_str);
+            let expected_size = expected_size.parse::<u64>().unwrap_or(u64::MAX);
+            match lstat_path(path) {
+                Ok(st) if st.size != expected_size => {
+                    return Err(format!(
+                        "SIZE MISMATCH {path_str}: expected {expected_size}, got {}",
+                        st.size
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!("MISSING/UNREADABLE {path_str}: {e}"));
+                }
+                _ => {}
             }
-            Err(e) => {
-                mismatches.push(format!("MISSING/UNREADABLE {path_str}: {e}"));
-                continue;
-            }
-            _ => {}
-        }
-        match full_file_sha256(path) {
-            Ok(actual) if actual.to_hex() == expected_hash => {
-                verified += 1;
-            }
-            Ok(actual) => {
-                mismatches.push(format!(
+            match full_file_sha256_buf(path, buf) {
+                Ok(actual) if actual.to_hex() == expected_hash => Ok(()),
+                Ok(actual) => Err(format!(
                     "HASH MISMATCH {path_str}: expected {expected_hash}, got {}",
                     actual
-                ));
+                )),
+                Err(e) => Err(format!("READ ERROR {path_str}: {e}")),
             }
-            Err(e) => {
-                mismatches.push(format!("READ ERROR {path_str}: {e}"));
-            }
+        },
+    );
+
+    let mut verified = 0u64;
+    let mut mismatches = Vec::new();
+    for r in results {
+        match r {
+            Ok(()) => verified += 1,
+            Err(m) => mismatches.push(m),
         }
     }
 
@@ -1089,7 +1162,7 @@ mod tests {
         std::fs::write(&c, &c_data).unwrap();
 
         let scan = scan_paths(
-            &[dir.clone()],
+            std::slice::from_ref(&dir),
             &ScanOptions {
                 min_size: 4096,
                 excludes: vec![],
@@ -1097,7 +1170,7 @@ mod tests {
             },
         );
         let manifest = dir.join("manifest.txt");
-        write_manifest(&scan.entries, &manifest).unwrap();
+        write_manifest(&scan.entries, &manifest, 4).unwrap();
 
         let rep = run_dedup(
             &scan.entries,
@@ -1117,7 +1190,7 @@ mod tests {
         assert_eq!(rep.block_chunks_dup_deduped, 1);
         assert_eq!(rep.block_bytes_deduped, 128 * 1024);
 
-        let (verified, mismatches) = verify_manifest(&manifest).unwrap();
+        let (verified, mismatches) = verify_manifest(&manifest, 4).unwrap();
         assert_eq!(verified, 3);
         assert!(mismatches.is_empty(), "{mismatches:?}");
 

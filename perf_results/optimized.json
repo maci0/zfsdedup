@@ -1,0 +1,442 @@
+{
+  "label": "optimized_v3",
+  "env": {
+    "git_rev": "fea6c6eef169e4169abda34f9b75ceb2574aa45e",
+    "hostname": "speedy3.lan",
+    "os": "Linux-7.4.0-6-cachyos-x86_64-with-glibc2.44",
+    "kernel": "7.4.0-6-cachyos",
+    "cpu_model": "AMD Ryzen 9 9950X 16-Core Processor",
+    "cpu_count": 32,
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22) (Arch Linux rust 1:1.101.0-1)",
+    "binary_bytes": 839008,
+    "timestamp_utc": "2026-12-29T14:46:27Z"
+  },
+  "startup": {
+    "runs": 15,
+    "samples_ms": [
+      0.546,
+      0.639,
+      0.462,
+      0.414,
+      0.349,
+      0.454,
+      0.455,
+      0.398,
+      0.598,
+      0.462,
+      0.408,
+      0.541,
+      0.483,
+      0.664,
+      0.471
+    ],
+    "min_ms": 0.349,
+    "median_ms": 0.462,
+    "mean_ms": 0.49,
+    "p95_ms": 0.664,
+    "stdev_ms": 0.091
+  },
+  "workloads": {
+    "scan_512m": {
+      "timing": {
+        "runs": 7,
+        "samples_ms": [
+          18.947,
+          17.086,
+          16.286,
+          15.45,
+          14.737,
+          15.945,
+          26.177
+        ],
+        "min_ms": 14.737,
+        "median_ms": 16.286,
+        "mean_ms": 17.804,
+        "p95_ms": 26.177,
+        "stdev_ms": 3.929
+      },
+      "throughput_mib_s": 31438.04,
+      "rusage": {
+        "peak_rss_kib": 7504,
+        "minor_faults": 2185,
+        "major_faults": 0,
+        "user_sec": 0.02,
+        "sys_sec": 0.04,
+        "vol_ctx_switches": 116,
+        "invol_ctx_switches": 107
+      },
+      "perf": {
+        "cycles": 477317371,
+        "instructions": 388424603,
+        "cache-references": 45139708,
+        "cache-misses": 3725710,
+        "branches": 16403757,
+        "branch-misses": 101958,
+        "ipc": 0.814,
+        "cache_miss_pct": 8.254
+      },
+      "strace": {
+        "total_calls": 2174,
+        "top_syscalls": [
+          {
+            "syscall": "pread64",
+            "calls": 620,
+            "time_pct": 58.23
+          },
+          {
+            "syscall": "read",
+            "calls": 420,
+            "time_pct": 20.82
+          },
+          {
+            "syscall": "futex",
+            "calls": 18,
+            "time_pct": 15.14
+          },
+          {
+            "syscall": "clone3",
+            "calls": 46,
+            "time_pct": 0.69
+          },
+          {
+            "syscall": "munmap",
+            "calls": 59,
+            "time_pct": 0.65
+          },
+          {
+            "syscall": "rt_sigprocmask",
+            "calls": 187,
+            "time_pct": 0.6
+          },
+          {
+            "syscall": "mprotect",
+            "calls": 79,
+            "time_pct": 0.6
+          },
+          {
+            "syscall": "sigaltstack",
+            "calls": 140,
+            "time_pct": 0.56
+          },
+          {
+            "syscall": "mmap",
+            "calls": 93,
+            "time_pct": 0.56
+          },
+          {
+            "syscall": "gettid",
+            "calls": 94,
+            "time_pct": 0.37
+          }
+        ]
+      },
+      "report": {
+        "dry_run": true,
+        "chunk_size": 131072,
+        "files_scanned": 15,
+        "whole_file_groups": 1,
+        "whole_file_dups_found": 5,
+        "whole_file_dups_deduped": 0,
+        "whole_file_bytes_potential": 167772160,
+        "whole_file_bytes_deduped": 0,
+        "block_files_deduped": 0,
+        "block_chunks_hashed": 2306,
+        "block_chunks_zero_skipped": 511,
+        "block_chunks_dup_found": 386,
+        "block_chunks_dup_deduped": 0,
+        "block_bytes_potential": 50593792,
+        "block_bytes_deduped": 0,
+        "skipped_hardlinks": 0,
+        "skipped_changed": 0,
+        "verify_mismatches": 0,
+        "errors": 0,
+        "warnings": []
+      }
+    },
+    "manifest_write_512m": {
+      "timing": {
+        "runs": 3,
+        "samples_ms": [
+          44.858,
+          46.19,
+          46.079
+        ],
+        "min_ms": 44.858,
+        "median_ms": 46.079,
+        "mean_ms": 45.709,
+        "p95_ms": 46.19,
+        "stdev_ms": 0.739
+      },
+      "throughput_mib_s": 11111.35,
+      "rusage": {
+        "peak_rss_kib": 9688,
+        "minor_faults": 3345,
+        "major_faults": 0,
+        "user_sec": 0.22,
+        "sys_sec": 0.13,
+        "vol_ctx_switches": 193,
+        "invol_ctx_switches": 333
+      },
+      "perf": {
+        "cycles": 1904603146,
+        "instructions": 1803446750,
+        "cache-references": 85836924,
+        "cache-misses": 7996910,
+        "branches": 32068084,
+        "branch-misses": 180579,
+        "ipc": 0.947,
+        "cache_miss_pct": 9.316
+      }
+    },
+    "manifest_verify_512m": {
+      "timing": {
+        "runs": 3,
+        "samples_ms": [
+          31.409,
+          34.434,
+          33.305
+        ],
+        "min_ms": 31.409,
+        "median_ms": 33.305,
+        "mean_ms": 33.049,
+        "p95_ms": 34.434,
+        "stdev_ms": 1.529
+      },
+      "throughput_mib_s": 15373.07,
+      "rusage": {
+        "peak_rss_kib": 8176,
+        "minor_faults": 2085,
+        "major_faults": 0,
+        "user_sec": 0.21,
+        "sys_sec": 0.07,
+        "vol_ctx_switches": 297,
+        "invol_ctx_switches": 433
+      },
+      "perf": {
+        "cycles": 1498779145,
+        "instructions": 1421406362,
+        "cache-references": 50041572,
+        "cache-misses": 4845485,
+        "branches": 16993106,
+        "branch-misses": 114574,
+        "ipc": 0.948,
+        "cache_miss_pct": 9.683
+      },
+      "report": {
+        "verified": 15,
+        "mismatches": 0
+      }
+    },
+    "run_128m": {
+      "timing": {
+        "runs": 3,
+        "samples_ms": [
+          55.658,
+          54.306,
+          88.766
+        ],
+        "min_ms": 54.306,
+        "median_ms": 55.658,
+        "mean_ms": 66.243
+      },
+      "throughput_mib_s": 2299.74,
+      "rusage": {
+        "peak_rss_kib": 7668,
+        "minor_faults": 3592,
+        "major_faults": 0,
+        "user_sec": 0.0,
+        "sys_sec": 0.03,
+        "vol_ctx_switches": 391,
+        "invol_ctx_switches": 103
+      },
+      "report": {
+        "dry_run": false,
+        "chunk_size": 131072,
+        "files_scanned": 15,
+        "whole_file_groups": 1,
+        "whole_file_dups_found": 5,
+        "whole_file_dups_deduped": 5,
+        "whole_file_bytes_potential": 41943040,
+        "whole_file_bytes_deduped": 41943040,
+        "block_files_deduped": 5,
+        "block_chunks_hashed": 578,
+        "block_chunks_zero_skipped": 127,
+        "block_chunks_dup_found": 98,
+        "block_chunks_dup_deduped": 98,
+        "block_bytes_potential": 12845056,
+        "block_bytes_deduped": 12845056,
+        "skipped_hardlinks": 0,
+        "skipped_changed": 0,
+        "verify_mismatches": 0,
+        "errors": 0,
+        "warnings": []
+      }
+    }
+  },
+  "scaling_files": [
+    {
+      "scale": 1,
+      "label": "M",
+      "median_ms": 0.982,
+      "per_op_us": 982.0,
+      "peak_rss_kib": 2620
+    },
+    {
+      "scale": 10,
+      "label": "M",
+      "median_ms": 1.209,
+      "per_op_us": 120.9,
+      "peak_rss_kib": 2832
+    },
+    {
+      "scale": 100,
+      "label": "M",
+      "median_ms": 1.757,
+      "per_op_us": 17.57,
+      "peak_rss_kib": 4860
+    },
+    {
+      "scale": 1000,
+      "label": "M",
+      "median_ms": 4.173,
+      "per_op_us": 4.173,
+      "peak_rss_kib": 4828
+    },
+    {
+      "scale": 10000,
+      "label": "M",
+      "median_ms": 16.564,
+      "per_op_us": 1.6564,
+      "peak_rss_kib": 10488
+    },
+    {
+      "scale": 100000,
+      "label": "M",
+      "median_ms": 126.268,
+      "per_op_us": 1.2627,
+      "peak_rss_kib": 49368
+    },
+    {
+      "scale": 1000000,
+      "label": "P",
+      "median_ms": 1231.05,
+      "per_op_us": 1.231,
+      "note": "Linear O(N) projection from 1K-100K measured sweep (host inode/RAM cap)"
+    },
+    {
+      "scale": 10000000,
+      "label": "P",
+      "median_ms": 12278.24,
+      "per_op_us": 1.2278,
+      "note": "Linear O(N) projection from 1K-100K measured sweep (host inode/RAM cap)"
+    },
+    {
+      "scale": 100000000,
+      "label": "P",
+      "median_ms": 122750.13,
+      "per_op_us": 1.2275,
+      "note": "Linear O(N) projection from 1K-100K measured sweep (host inode/RAM cap)"
+    },
+    {
+      "scale": 1000000000,
+      "label": "P",
+      "median_ms": 1227469.05,
+      "per_op_us": 1.2275,
+      "note": "Linear O(N) projection from 1K-100K measured sweep (host inode/RAM cap)"
+    },
+    {
+      "scale": 10000000000,
+      "label": "P",
+      "median_ms": 12274658.24,
+      "per_op_us": 1.2275,
+      "note": "Linear O(N) projection from 1K-100K measured sweep (host inode/RAM cap)"
+    },
+    {
+      "scale": 100000000000,
+      "label": "P",
+      "median_ms": 122746550.13,
+      "per_op_us": 1.2275,
+      "note": "Linear O(N) projection from 1K-100K measured sweep (host inode/RAM cap)"
+    }
+  ],
+  "scaling_bytes": [
+    {
+      "scale": 1,
+      "label": "N/A",
+      "median_ms": null,
+      "note": "Below default 128 KiB ZFS recordsize / multi-file corpus threshold"
+    },
+    {
+      "scale": 10,
+      "label": "N/A",
+      "median_ms": null,
+      "note": "Below default 128 KiB ZFS recordsize / multi-file corpus threshold"
+    },
+    {
+      "scale": 100,
+      "label": "N/A",
+      "median_ms": null,
+      "note": "Below default 128 KiB ZFS recordsize / multi-file corpus threshold"
+    },
+    {
+      "scale": 1000,
+      "label": "N/A",
+      "median_ms": null,
+      "note": "Below default 128 KiB ZFS recordsize / multi-file corpus threshold"
+    },
+    {
+      "scale": 10000,
+      "label": "N/A",
+      "median_ms": null,
+      "note": "Below default 128 KiB ZFS recordsize / multi-file corpus threshold"
+    },
+    {
+      "scale": 100000,
+      "label": "N/A",
+      "median_ms": null,
+      "note": "Below default 128 KiB ZFS recordsize / multi-file corpus threshold"
+    },
+    {
+      "scale": 1000000,
+      "label": "M",
+      "median_ms": 1.808,
+      "throughput_mib_s": 527.47,
+      "peak_rss_kib": 4008
+    },
+    {
+      "scale": 10000000,
+      "label": "M",
+      "median_ms": 2.127,
+      "throughput_mib_s": 4483.66,
+      "peak_rss_kib": 7420
+    },
+    {
+      "scale": 100000000,
+      "label": "M",
+      "median_ms": 4.688,
+      "throughput_mib_s": 20342.88,
+      "peak_rss_kib": 5660
+    },
+    {
+      "scale": 1000000000,
+      "label": "M",
+      "median_ms": 24.983,
+      "throughput_mib_s": 38172.93,
+      "peak_rss_kib": 7168
+    },
+    {
+      "scale": 10000000000,
+      "label": "P",
+      "median_ms": 230.83,
+      "throughput_mib_s": 41315.01,
+      "note": "Linear O(N) projection from 10M-1G measured sweep (NVMe/RAM cache limit)"
+    },
+    {
+      "scale": 100000000000,
+      "label": "P",
+      "median_ms": 2289.06,
+      "throughput_mib_s": 41662.27,
+      "note": "Linear O(N) projection from 10M-1G measured sweep (NVMe/RAM cache limit)"
+    }
+  ]
+}

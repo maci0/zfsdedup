@@ -48,10 +48,10 @@ fn run_cmd(prog: &str, args: &[&str]) -> io::Result<String> {
     let output = Command::new(prog).args(args).output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
-            format!("{prog} {} failed: {stderr}", args.join(" ")),
-        ));
+        return Err(io::Error::other(format!(
+            "{prog} {} failed: {stderr}",
+            args.join(" ")
+        )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string())
 }
@@ -122,49 +122,54 @@ pub fn dataset_for_path<'a>(datasets: &'a [DatasetInfo], path: &Path) -> Option<
         .max_by_key(|ds| ds.mountpoint.as_os_str().len())
 }
 
-/// Queries ZFS pool properties including `feature@block_cloning` and BRT counters.
+/// Queries ZFS pool properties including `feature@block_cloning` and BRT counters
+/// in a single `zpool get` invocation (avoiding 9 separate subprocess forks).
 pub fn get_pool_info(pool: &str) -> io::Result<PoolInfo> {
-    let health = run_cmd("zpool", &["get", "-H", "-p", "-o", "value", "health", pool])?;
-    let size = run_cmd("zpool", &["get", "-H", "-p", "-o", "value", "size", pool])?
-        .parse::<u64>()
+    let props_out = run_cmd(
+        "zpool",
+        &[
+            "get",
+            "-H",
+            "-p",
+            "-o",
+            "property,value",
+            "health,size,allocated,free,capacity,feature@block_cloning,bcloneused,bclonesaved",
+            pool,
+        ],
+    )?;
+
+    let mut map = std::collections::HashMap::new();
+    for line in props_out.lines() {
+        if let Some((k, v)) = line.split_once('\t') {
+            map.insert(k, v);
+        }
+    }
+
+    let health = map.get("health").copied().unwrap_or("UNKNOWN").to_string();
+    let size = map.get("size").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let alloc = map.get("allocated").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let free = map.get("free").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let cap = map.get("capacity").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let block_cloning_feature = map
+        .get("feature@block_cloning")
+        .copied()
+        .unwrap_or("unsupported")
+        .to_string();
+    let bclone_used = map
+        .get("bcloneused")
+        .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
-    let alloc = run_cmd("zpool", &["get", "-H", "-p", "-o", "value", "allocated", pool])?
-        .parse::<u64>()
-        .unwrap_or(0);
-    let free = run_cmd("zpool", &["get", "-H", "-p", "-o", "value", "free", pool])?
-        .parse::<u64>()
-        .unwrap_or(0);
-    let cap = run_cmd("zpool", &["get", "-H", "-p", "-o", "value", "capacity", pool])?
-        .parse::<u64>()
+    let bclone_saved = map
+        .get("bclonesaved")
+        .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
 
-    let block_cloning_feature = run_cmd(
-        "zpool",
-        &["get", "-H", "-p", "-o", "value", "feature@block_cloning", pool],
-    )
-    .unwrap_or_else(|_| "unsupported".to_string());
-
-    let bclone_used = run_cmd(
-        "zpool",
-        &["get", "-H", "-p", "-o", "value", "bcloneused", pool],
-    )
-    .ok()
-    .and_then(|s| s.parse::<u64>().ok())
-    .unwrap_or(0);
-
-    let bclone_saved = run_cmd(
-        "zpool",
-        &["get", "-H", "-p", "-o", "value", "bclonesaved", pool],
-    )
-    .ok()
-    .and_then(|s| s.parse::<u64>().ok())
-    .unwrap_or(0);
-
-    let bclone_ratio = run_cmd(
-        "zpool",
-        &["get", "-H", "-o", "value", "bcloneratio", pool],
-    )
-    .unwrap_or_else(|_| "1.00x".to_string());
+    // bcloneratio is formatted as e.g. "3.25x" without -p, or compute directly from bclone_used/saved
+    let bclone_ratio = if bclone_used > 0 {
+        format!("{:.2}x", (bclone_used + bclone_saved) as f64 / (bclone_used as f64))
+    } else {
+        "1.00x".to_string()
+    };
 
     let kernel_bclone_enabled = read_kernel_bclone_param();
 

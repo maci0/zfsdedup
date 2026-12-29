@@ -56,7 +56,7 @@ OPTIONS:
     --min-size <SIZE>          Minimum file size (e.g. 128K, 1M; default: dataset recordsize)
     --chunk-size <SIZE>        Block chunk size for block mode (default: dataset recordsize)
     --exclude <PATTERN>        Exclude paths/filenames matching glob (repeatable)
-    --threads <N>              Worker threads for parallel hashing (default: auto, max 16)
+    --threads <N>              Worker threads for parallel hashing (default: auto, max 32)
     --dry-run                  Simulate actions without modifying any files
     --same-dataset-only        Do not cross ZFS dataset mountpoint boundaries
     --allow-hardlink-break     Allow replacing hardlinked files (nlink > 1)
@@ -353,7 +353,7 @@ fn run_main() -> Result<ExitCode, String> {
             .or_else(|| cli.paths.first().map(|p| p.as_path()))
             .ok_or("missing manifest path")?;
         let (verified, mismatches) =
-            verify_manifest(mpath).map_err(|e| format!("verify failed: {e}"))?;
+            verify_manifest(mpath, cli.threads).map_err(|e| format!("verify failed: {e}"))?;
         if cli.json {
             println!(
                 "{{\"verified\":{verified},\"mismatches\":{}}}",
@@ -474,7 +474,7 @@ fn run_main() -> Result<ExitCode, String> {
     );
 
     if let Some(ref mpath) = cli.manifest {
-        write_manifest(&scan_res.entries, mpath)
+        write_manifest(&scan_res.entries, mpath, cli.threads)
             .map_err(|e| format!("failed to write manifest {}: {e}", mpath.display()))?;
     }
 

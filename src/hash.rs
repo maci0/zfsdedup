@@ -4,6 +4,52 @@
 //! - `Sha256` (FIPS 180-4): standard SHA-256 for `--manifest` / `verify`.
 
 use std::fmt;
+use std::hash::{BuildHasher, Hasher};
+
+/// Zero-overhead identity hasher for pre-mixed keys (`FastHash`, `(u64, u64)` inode keys, `u64` sizes).
+/// Avoids SipHash-1-3 overhead on keys that are already uniformly distributed or integer IDs.
+#[derive(Clone, Default)]
+pub struct FastMapHasher(u64);
+
+impl Hasher for FastMapHasher {
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        let mut p = bytes;
+        while p.len() >= 8 {
+            let w = u64::from_le_bytes(p[..8].try_into().unwrap());
+            h = (h ^ w).wrapping_mul(0x517c_c1b7_2722_0a95);
+            p = &p[8..];
+        }
+        for &b in p {
+            h = (h ^ (b as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        self.0 = h;
+    }
+    #[inline(always)]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0 ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline(always)]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct FastBuildHasher;
+
+impl BuildHasher for FastBuildHasher {
+    type Hasher = FastMapHasher;
+    #[inline(always)]
+    fn build_hasher(&self) -> Self::Hasher {
+        FastMapHasher(0)
+    }
+}
 
 // ===================== FAST 128-BIT HASH (FOR DEDUP INDEXING) =====================
 
@@ -237,7 +283,7 @@ const INITIAL_STATE: [u32; 8] = [
 pub struct Digest(pub [u8; 32]);
 
 impl Digest {
-    pub fn to_hex(&self) -> String {
+    pub fn to_hex(self) -> String {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut s = String::with_capacity(64);
         for &b in &self.0 {
@@ -301,10 +347,11 @@ impl Sha256 {
             self.buf_len = 0;
         }
 
-        while data.len() >= 64 {
-            let block: &[u8; 64] = data[..64].try_into().unwrap();
-            self.compress(block);
-            data = &data[64..];
+        if data.len() >= 64 {
+            let n_blocks = data.len() / 64;
+            let full_bytes = n_blocks * 64;
+            self.compress_blocks(&data[..full_bytes]);
+            data = &data[full_bytes..];
         }
 
         if !data.is_empty() {
@@ -339,58 +386,166 @@ impl Sha256 {
     }
 
     #[inline(always)]
-    fn compress(&mut self, block: &[u8; 64]) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                block[i * 4],
-                block[i * 4 + 1],
-                block[i * 4 + 2],
-                block[i * 4 + 3],
-            ]);
+    fn compress_blocks(&mut self, blocks: &[u8]) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("sha")
+                && std::arch::is_x86_feature_detected!("sse4.1")
+                && std::arch::is_x86_feature_detected!("ssse3")
+            {
+                // SAFETY: feature flags checked immediately above.
+                unsafe {
+                    compress_blocks_shani(&mut self.state, blocks);
+                }
+                return;
+            }
         }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
+        for chunk in blocks.chunks_exact(64) {
+            let block: &[u8; 64] = chunk.try_into().unwrap();
+            compress_scalar(&mut self.state, block);
         }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
-
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        self.state[0] = self.state[0].wrapping_add(a);
-        self.state[1] = self.state[1].wrapping_add(b);
-        self.state[2] = self.state[2].wrapping_add(c);
-        self.state[3] = self.state[3].wrapping_add(d);
-        self.state[4] = self.state[4].wrapping_add(e);
-        self.state[5] = self.state[5].wrapping_add(f);
-        self.state[6] = self.state[6].wrapping_add(g);
-        self.state[7] = self.state[7].wrapping_add(h);
     }
+
+    #[inline(always)]
+    fn compress(&mut self, block: &[u8; 64]) {
+        self.compress_blocks(block);
+    }
+}
+
+#[inline(always)]
+fn compress_scalar(state: &mut [u32; 8], block: &[u8; 64]) {
+    let mut w = [0u32; 64];
+    for i in 0..16 {
+        w[i] = u32::from_be_bytes([
+            block[i * 4],
+            block[i * 4 + 1],
+            block[i * 4 + 2],
+            block[i * 4 + 3],
+        ]);
+    }
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
+    }
+
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = h
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(K[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
+}
+
+/// Hardware-accelerated SHA-256 multi-block compression using Intel/AMD SHA-NI instructions.
+/// Packs state into XMM registers once per batch rather than per 64-byte block.
+/// Reference: Intel SHA Extensions White Paper (Sean Gulley et al., 2013).
+/// Portable fallback: `compress_scalar`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sha,sse4.1,ssse3")]
+unsafe fn compress_blocks_shani(state: &mut [u32; 8], blocks: &[u8]) {
+    use std::arch::x86_64::*;
+
+    let shuf_mask = _mm_set_epi64x(
+        0x0c0d_0e0f_0809_0a0b_u64 as i64,
+        0x0405_0607_0001_0203_u64 as i64,
+    );
+
+    // state0 = [a, b, e, f] (lanes 3,2,1,0); state1 = [c, d, g, h] (lanes 3,2,1,0)
+    let mut state0 = _mm_set_epi32(state[0] as i32, state[1] as i32, state[4] as i32, state[5] as i32);
+    let mut state1 = _mm_set_epi32(state[2] as i32, state[3] as i32, state[6] as i32, state[7] as i32);
+
+    macro_rules! rounds4 {
+        ($m:expr, $k0:expr, $k1:expr, $k2:expr, $k3:expr) => {{
+            let msg = _mm_add_epi32($m, _mm_set_epi32($k3 as i32, $k2 as i32, $k1 as i32, $k0 as i32));
+            state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+            let msg = _mm_shuffle_epi32(msg, 0x0E);
+            state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+        }};
+    }
+
+    macro_rules! schedule_and_rounds4 {
+        ($m0:ident, $m1:ident, $m2:ident, $m3:ident, $k0:expr, $k1:expr, $k2:expr, $k3:expr) => {{
+            $m0 = _mm_sha256msg1_epu32($m0, $m1);
+            let t = _mm_alignr_epi8($m3, $m2, 4);
+            $m0 = _mm_add_epi32($m0, t);
+            $m0 = _mm_sha256msg2_epu32($m0, $m3);
+            rounds4!($m0, $k0, $k1, $k2, $k3);
+        }};
+    }
+
+    for block in blocks.chunks_exact(64) {
+        let abef_save = state0;
+        let cdgh_save = state1;
+
+        let mut msg0 = _mm_shuffle_epi8(_mm_loadu_si128(block.as_ptr() as *const __m128i), shuf_mask);
+        let mut msg1 = _mm_shuffle_epi8(_mm_loadu_si128(block.as_ptr().add(16) as *const __m128i), shuf_mask);
+        let mut msg2 = _mm_shuffle_epi8(_mm_loadu_si128(block.as_ptr().add(32) as *const __m128i), shuf_mask);
+        let mut msg3 = _mm_shuffle_epi8(_mm_loadu_si128(block.as_ptr().add(48) as *const __m128i), shuf_mask);
+
+        rounds4!(msg0, K[0], K[1], K[2], K[3]);
+        rounds4!(msg1, K[4], K[5], K[6], K[7]);
+        rounds4!(msg2, K[8], K[9], K[10], K[11]);
+        rounds4!(msg3, K[12], K[13], K[14], K[15]);
+
+        schedule_and_rounds4!(msg0, msg1, msg2, msg3, K[16], K[17], K[18], K[19]);
+        schedule_and_rounds4!(msg1, msg2, msg3, msg0, K[20], K[21], K[22], K[23]);
+        schedule_and_rounds4!(msg2, msg3, msg0, msg1, K[24], K[25], K[26], K[27]);
+        schedule_and_rounds4!(msg3, msg0, msg1, msg2, K[28], K[29], K[30], K[31]);
+        schedule_and_rounds4!(msg0, msg1, msg2, msg3, K[32], K[33], K[34], K[35]);
+        schedule_and_rounds4!(msg1, msg2, msg3, msg0, K[36], K[37], K[38], K[39]);
+        schedule_and_rounds4!(msg2, msg3, msg0, msg1, K[40], K[41], K[42], K[43]);
+        schedule_and_rounds4!(msg3, msg0, msg1, msg2, K[44], K[45], K[46], K[47]);
+        schedule_and_rounds4!(msg0, msg1, msg2, msg3, K[48], K[49], K[50], K[51]);
+        schedule_and_rounds4!(msg1, msg2, msg3, msg0, K[52], K[53], K[54], K[55]);
+        schedule_and_rounds4!(msg2, msg3, msg0, msg1, K[56], K[57], K[58], K[59]);
+        schedule_and_rounds4!(msg3, msg0, msg1, msg2, K[60], K[61], K[62], K[63]);
+
+        state0 = _mm_add_epi32(state0, abef_save);
+        state1 = _mm_add_epi32(state1, cdgh_save);
+    }
+
+    let mut s0 = [0u32; 4];
+    let mut s1 = [0u32; 4];
+    _mm_storeu_si128(s0.as_mut_ptr() as *mut __m128i, state0);
+    _mm_storeu_si128(s1.as_mut_ptr() as *mut __m128i, state1);
+    state[0] = s0[3];
+    state[1] = s0[2];
+    state[2] = s1[3];
+    state[3] = s1[2];
+    state[4] = s0[1];
+    state[5] = s0[0];
+    state[6] = s1[1];
+    state[7] = s1[0];
 }
 
 #[cfg(test)]
@@ -432,6 +587,32 @@ mod tests {
             sha256(&million_a).to_hex(),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
+    }
+
+    #[test]
+    fn test_shani_matches_scalar_differentially() {
+        for &len in &[0usize, 1, 55, 56, 63, 64, 65, 127, 128, 1000, 131072] {
+            let data: Vec<u8> = (0..len).map(|i| ((i * 73 + 19) & 0xff) as u8).collect();
+            let actual = sha256(&data);
+            // Reference using explicit scalar compression
+            let mut state = INITIAL_STATE;
+            let mut padded = data.clone();
+            let bits = (data.len() as u64) * 8;
+            padded.push(0x80);
+            while (padded.len() % 64) != 56 {
+                padded.push(0);
+            }
+            padded.extend_from_slice(&bits.to_be_bytes());
+            for chunk in padded.chunks_exact(64) {
+                let block: &[u8; 64] = chunk.try_into().unwrap();
+                compress_scalar(&mut state, block);
+            }
+            let mut expected = [0u8; 32];
+            for (i, w) in state.iter().enumerate() {
+                expected[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes());
+            }
+            assert_eq!(actual.0, expected, "mismatch at len={len}");
+        }
     }
 
     #[test]
